@@ -13,7 +13,8 @@ class ServerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.server = create_server(Path(self.temp.name) / "db.sqlite3",
-                                    provider=lambda key, model, msgs: "Проверенный ответ")
+                                    provider=lambda key, model, msgs: "Проверенный ответ",
+                                    catalog_provider=lambda key: {"data":[{"id":"demo/free","metadata":{"type":"LLM","prompt_tokens_cost":0,"generated_tokens_cost":0,"is_billable":False}}]})
         self.thread = threading.Thread(target=self.server.serve_forever)
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
@@ -106,6 +107,19 @@ class ServerTests(unittest.TestCase):
             self.post("/api/chat/send",{"agent":"elder","request_id":p["request_id"]})
         self.assertEqual(err.exception.code,400)
         self.assertFalse(self.get("/api/state?agent=elder")["data"]["conversation"]["requests"])
+
+    def test_catalog_http_api_no_prompt_and_free_guard(self):
+        self.post("/api/chat/configure", {"key":"test-only"})
+        r=self.post("/api/chat/catalog",{})["data"]
+        self.assertEqual(r["free_count"],1)
+        self.assertNotIn("test-only",json.dumps(r))
+        with self.assertRaises(HTTPError) as err:
+            self.post("/api/chat/catalog",{"text":"private"})
+        self.assertEqual(err.exception.code,400)
+        self.post("/api/chat/configure",{"model":"demo/free","free_only":True})
+        p=self.post("/api/chat/preview",{"agent":"elder","text":"Тест"})["data"]
+        self.assertEqual(p["price"],"free")
+        self.assertTrue(p["free_only"])
 
 
 if __name__ == "__main__":

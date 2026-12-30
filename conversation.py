@@ -15,6 +15,7 @@ import urllib.request
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from model_catalog import fetch_catalog, parse_catalog, format_checked, TTL, DOCS_URL, PRICING_URL
 
 ROLES = {
     "empress": {
@@ -104,18 +105,28 @@ def _system(agent):
 class Conversations:
     roles = ROLES
 
-    def __init__(self, path, provider=None):
+    def __init__(self, path, provider=None, catalog_provider=None):
         self.path = str(path)
         self._lock = threading.RLock()
         self._provider = provider or cloud_provider
+        self._catalog_provider = catalog_provider or fetch_catalog
+        self._catalog_rows = []
+        self._catalog_time = 0
+        self._catalog_error = ""
+        self._catalog_loading = False
+        self._free_only = False
         self._key = os.environ.get("AUREIYA_CLOUD_KEY", "")
         self._model = os.environ.get("AUREIYA_CLOUD_MODEL", "")
-        if self._model and not MODEL_ID.fullmatch(self._model):
+        if self._model and (not MODEL_ID.fullmatch(self._model) or self._is_router(self._model)):
             self._model = ""
         self._revision = 0
         self._previews = {}
         with self._db() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS aureiya_model_settings(
+                    id INTEGER PRIMARY KEY CHECK(id=1), model TEXT NOT NULL,
+                    free_only INTEGER NOT NULL CHECK(free_only IN (0,1))
+                );
                 CREATE TABLE IF NOT EXISTS aureiya_requests(
                     id TEXT PRIMARY KEY, agent TEXT NOT NULL, model TEXT NOT NULL,
                     mode TEXT NOT NULL, question TEXT NOT NULL,
@@ -137,6 +148,12 @@ class Conversations:
                 CREATE INDEX IF NOT EXISTS aureiya_requests_agent
                     ON aureiya_requests(agent,created_at);
             """)
+            saved=db.execute("SELECT model,free_only FROM aureiya_model_settings WHERE id=1").fetchone()
+            if saved:
+                if not self._model and MODEL_ID.fullmatch(saved["model"]) and not self._is_router(saved["model"]):
+                    self._model=saved["model"]
+                # Never weaken a saved Free First rule on restart or due to env.
+                self._free_only=bool(saved["free_only"])
             db.execute("""
                 UPDATE aureiya_requests
                 SET status='unknown', error='Предыдущая отправка прервана; повтор запрещён'
@@ -153,23 +170,93 @@ class Conversations:
         finally:
             connection.close()
 
+    @staticmethod
+    def _is_router(model):
+        return model.casefold()=="auto" or model.casefold().endswith("/auto")
+
+    def _catalog_fresh(self):
+        return bool(self._catalog_time and not self._catalog_error and 0 <= time.time()-self._catalog_time <= TTL)
+
+    def _price(self, model):
+        if not self._catalog_fresh():
+            return "unverified"
+        row = next((r for r in self._catalog_rows if r["id"]==model), None)
+        return row["price"] if row else "unverified"
+
+    def _free_guard(self, model):
+        if self._free_only and self._price(model)!="free":
+            raise ValueError("Free First: обновите каталог и выберите подтверждённо бесплатную модель.")
+
     def _config_state(self):
         return {"model": self._model, "configured": bool(self._key and self._model),
-                "price": "unverified"}
+                "has_key": bool(self._key),"price": self._price(self._model),
+                "free_only": self._free_only, "catalog_checked_at":format_checked(self._catalog_time),
+                "catalog_fresh":self._catalog_fresh()}
+
+    def catalog_state(self):
+        with self._lock:
+            fresh=self._catalog_fresh()
+            # Stale evidence stays visible as history, never as an active free badge.
+            rows=[dict(r, price=r["price"] if fresh else
+                       ("router" if r["price"]=="router" else "unknown")) for r in self._catalog_rows]
+            return {"models":rows,"fresh":fresh,"checked_at":format_checked(self._catalog_time),
+                    "error":self._catalog_error,"loading":self._catalog_loading,
+                    "free_count":sum(r["chat"] and r["price"]=="free" for r in rows),
+                    "docs_url":DOCS_URL,"pricing_url":PRICING_URL}
+
+    def load_catalog(self):
+        with self._lock:
+            if self._catalog_loading:
+                return self.catalog_state()
+            key=self._key
+            revision=self._revision
+            self._catalog_loading=True
+        try:
+            rows=parse_catalog(self._catalog_provider(key))
+            error=""
+        except ValueError as exc:
+            # fetch_catalog errors are sanitized; injected provider is test-only.
+            rows=None;error=str(exc)
+        except Exception:
+            rows=None;error="Не удалось загрузить каталог Cloud.ru."
+        with self._lock:
+            self._catalog_loading=False
+            if revision != self._revision or key!=self._key:
+                return self.catalog_state()
+            if rows is None:
+                self._catalog_error=error
+            else:
+                self._catalog_rows=rows
+                self._catalog_time=time.time()
+                self._catalog_error=""
+            return self.catalog_state()
 
     def configure(self, data):
         data = _object(data)
-        if set(data) - {"model", "key"}:
+        if set(data) - {"model", "key", "free_only"}:
             raise ValueError("Неизвестная настройка")
         with self._lock:
             model = data.get("model", self._model)
-            if not isinstance(model, str) or (model and not MODEL_ID.fullmatch(model)):
-                raise ValueError("Некорректный идентификатор модели")
+            if not isinstance(model, str) or (model and (not MODEL_ID.fullmatch(model) or self._is_router(model))):
+                raise ValueError("Некорректный идентификатор модели. Автоматический маршрутизатор не используется.")
             key = data.get("key", self._key)
             if not isinstance(key, str) or len(key) > 4096 or any(ord(c) < 33 or ord(c) > 126 for c in key):
                 raise ValueError("Некорректный ключ")
-            if model != self._model or key != self._key:
-                self._model, self._key = model, key
+            free_only=data.get("free_only",self._free_only)
+            if type(free_only) is not bool:
+                raise ValueError("Некорректный режим Free First")
+            known=next((r for r in self._catalog_rows if r["id"]==model),None) if self._catalog_fresh() and key==self._key else None
+            if known and not known["chat"] and "model" in data:
+                raise ValueError("Эта модель не подходит для чата.")
+            if free_only and ("model" in data or "free_only" in data) and (key!=self._key or self._price(model)!="free"):
+                raise ValueError("Сначала загрузите свежий каталог для этого ключа и выберите бесплатную модель.")
+            if model != self._model or key != self._key or free_only != self._free_only:
+                if model != self._model or free_only != self._free_only:
+                    with self._db() as db:
+                        db.execute("INSERT INTO aureiya_model_settings(id,model,free_only) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,free_only=excluded.free_only", (model,int(free_only)))
+                if key != self._key:
+                    self._catalog_rows=[];self._catalog_time=0;self._catalog_error=""
+                self._model, self._key, self._free_only = model, key, free_only
                 self._revision += 1
                 self._previews.clear()
             return self._config_state()
@@ -278,9 +365,15 @@ class Conversations:
         if mode == "council" and (agent != "empress" or not 1 <= len(agents) <= 2):
             raise ValueError("Совет доступен Аурэйе с одной или двумя сёстрами")
         with self._lock:
+            refresh_free=self._free_only and not self._catalog_fresh() and bool(self._key and self._model)
+        if refresh_free:
+            self.load_catalog()  # Read-only GET, no prompt or generation.
+        with self._lock:
             if not self._model or not self._key:
                 raise ValueError("Сначала укажите модель и API-ключ в настройках")
             model = self._model
+            self._free_guard(model)
+            price = self._price(model)
             calls = []
             if mode == "council":
                 for specialist in agents:
@@ -320,7 +413,8 @@ class Conversations:
             preview = {
                 "request_id": request_id, "agent":agent, "model":model, "mode":mode,
                 "agents":list(agents), "calls":calls, "call_count":len(calls),
-                "price":"unverified", "expires_at":now + PREVIEW_TTL
+                "price":price, "free_only":self._free_only,
+                "catalog_checked_at":format_checked(self._catalog_time), "expires_at":now + PREVIEW_TTL
             }
             self._previews[request_id] = {
                 **preview, "question":question, "revision":self._revision
@@ -357,6 +451,9 @@ class Conversations:
             if plan["agent"] != agent:
                 raise ValueError("Предпросмотр принадлежит другой личности")
             key, model, revision = self._key, self._model, self._revision
+            self._free_guard(model)
+            if plan["price"] != self._price(model):
+                raise ValueError("Статус стоимости изменился. Подготовьте новый запрос.")
             db.execute("""
                 INSERT INTO aureiya_requests(id,agent,model,mode,question,status,created_at)
                 VALUES(?,?,?,?,?,'pending',?)
@@ -372,6 +469,9 @@ class Conversations:
                 if revision != self._revision:
                     return self._finish(request_id, "cancelled",
                         error="Настройки изменились; оставшиеся вызовы не отправлены")
+                if plan["price"] != self._price(model) or (self._free_only and self._price(model)!="free"):
+                    return self._finish(request_id, "cancelled",
+                        error="Статус стоимости изменился; оставшиеся вызовы не отправлены")
             messages = json.loads(json.dumps(call["messages"], ensure_ascii=False))
             if plan["mode"] == "council" and index == len(plan["calls"]) - 1:
                 for offset, (specialist, report) in enumerate(reports):

@@ -22,10 +22,10 @@ MIMES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".woff2": "font/woff2"}
 
 class Application:
-    def __init__(self, path, provider=None):
+    def __init__(self, path, provider=None, catalog_provider=None):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.chat = Conversations(path, provider=provider)
+        self.chat = Conversations(path, provider=provider, catalog_provider=catalog_provider)
         self.memory = Memory(path)
         self.tools = WorkTools(path)
         self.csrf = secrets.token_urlsafe(32)
@@ -44,6 +44,10 @@ class Application:
                 "memory": self.memory.state(agent), "tools": self.tools.state(agent)}
 
     def route(self, path, data):
+        if path == "/api/chat/catalog":
+            if data:
+                raise ValueError("Каталог не принимает дополнительных параметров.")
+            return self.chat.load_catalog()
         if path == "/api/chat/configure":
             return self.chat.configure({k:v for k,v in data.items() if k != "agent"})
         agent = self.agent(data.get("agent"))
@@ -222,8 +226,8 @@ def handler_for(app):
 
     return Handler
 
-def create_server(path, port=0, provider=None):
-    app = Application(path, provider)
+def create_server(path, port=0, provider=None, catalog_provider=None):
+    app = Application(path, provider, catalog_provider)
     server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(app))
     server.daemon_threads = True
     return server
