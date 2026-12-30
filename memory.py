@@ -10,7 +10,7 @@ import sqlite3
 import uuid
 from functools import lru_cache
 
-AGENTS = frozenset({'empress', 'elder', 'younger'})
+AGENTS = frozenset({'empress', 'elder', 'younger', 'attendant'})
 KINDS = frozenset({'fact', 'preference', 'archive'})
 MAX_RECORD = 12000
 CATEGORIES = frozenset({'all', 'fact', 'preference', 'archive', 'result', 'lessons', 'shared'})
@@ -230,8 +230,8 @@ class Memory:
         data = _object(data)
         lid = _text(data.get('id'), 'Урок', 200)
         recipients = data.get('recipients')
-        if not isinstance(recipients, list) or not recipients or len(recipients) > 2:
-            raise ValueError('Выберите одного или двух получателей')
+        if not isinstance(recipients, list) or not recipients or len(recipients) > len(AGENTS) - 1:
+            raise ValueError('Выберите от одного до трёх получателей')
         for r in recipients:
             _agent(r)
             if r == agent:

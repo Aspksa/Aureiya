@@ -6,8 +6,10 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/memory-ui.css">
 <link rel="stylesheet" href="/catalog-ui.css">
+<link rel="stylesheet" href="/attendant-ui.css">
 <script src="/memory-ui.js" defer></script>
 <script src="/catalog-ui.js" defer></script>
+<script src="/attendant-ui.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -17,7 +19,7 @@
 </header>
 <main class="workspace">
   <aside class="court" aria-label="Императорский двор">
-    <div class="court-intro"><span class="eyebrow">01 / ДВОР</span><h1>Три личности.<br>Единая цель.</h1><p>Императрица и две сестры-горничные. Собственный голос, память и опыт каждой.</p></div>
+    <div class="court-intro"><span class="eyebrow">01 / ДВОР</span><h1>Императорский<br>двор.</h1><p>Императрица, две сестры и личная служба хозяина.</p></div>
     <div class="constellation" aria-label="Выбор личности">
       <svg class="orbit" viewBox="0 0 360 295" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><defs><radialGradient id="halo"><stop stop-color="#b7894d" stop-opacity=".13"/><stop offset="1" stop-color="#b7894d" stop-opacity="0"/></radialGradient></defs><ellipse cx="180" cy="132" rx="174" ry="130" fill="url(#halo)"/><circle cx="180" cy="112" r="87"/><circle cx="180" cy="112" r="98" stroke-dasharray="2 7"/><path d="M180 190 85 235M180 190 275 235M85 235H275" class="connections"/><circle cx="85" cy="235" r="48"/><circle cx="275" cy="235" r="48"/><path d="M180 8v12M180 208v12M70 112h12m196 0h12"/></svg>
       <button class="core core-empress selected" data-agent="empress"><span class="core-face"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="m8 16 9 8 7-14 7 14 9-8-4 18H12Z"/><path d="M12 38h24M24 7v4M8 12v4m32-4v4"/><circle cx="24" cy="24" r="2"/></svg></span><strong>Аурэйя</strong><small>Императрица</small></button>
@@ -29,13 +31,18 @@
       <button class="role-row" data-agent="elder"><span class="role-mark blue">S</span><span><b>Сэйра</b><small>Память · анализ · дела</small></span><span class="arrow">›</span></button>
       <button class="role-row" data-agent="younger"><span class="role-mark rose">M</span><span><b>Мию</b><small>Источники · идеи · опыт</small></span><span class="arrow">›</span></button>
     </div></div>
+    <section class="personal-service" aria-label="Личная служба хозяина">
+      <span class="eyebrow">ЛИЧНАЯ СЛУЖБА</span>
+      <button class="role-row personal-role" data-agent="attendant"><span class="role-mark jade">Я</span><span><b>Аяри</b><small>Личная горничная хозяина</small></span><span class="arrow">›</span></button>
+      <button id="attendant-desk" class="personal-desk" type="button" aria-label="Календарь и дела Аяри"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 4v4m8-4v4M4 10h16m-11 5h2m2 0h2"/></svg> Календарь и дела <span>›</span></button>
+    </section>
   </aside>
   <section class="studio">
     <div class="studio-heading"><div class="profile"><div id="role-avatar" class="role-avatar">A</div><div><span id="role-caption" class="eyebrow">ИМПЕРАТРИЦА</span><h2 id="role-name">Аурэйя</h2><p id="role-desc">Гордая, проницательная, рассудительная.</p></div></div><div id="model-indicator" class="model-badge" title="Настройте модель Cloud.ru">Модель не выбрана</div></div>
     <nav class="tabs" aria-label="Рабочее пространство"><button data-tab="chat" class="active">Беседа</button><button data-tab="memory">Память</button><button data-tab="tools">Поручения</button><button data-tab="growth">Развитие</button></nav>
     <div id="status" role="status" aria-live="polite"></div>
     <section id="chat-panel" class="tab-panel chat-panel"><div id="messages" class="messages"></div>
-      <form id="composer" class="composer"><label for="message" class="sr-only">Сообщение</label><textarea id="message" placeholder="Напиши своё поручение или просто поговори…" rows="3" maxlength="12000" required></textarea><div class="composer-footer"><div class="context-actions"><label id="council-field" class="check"><input type="checkbox" id="council"> Совет сестёр</label><label class="check"><input type="checkbox" id="include-memory"> Выбрать память</label></div><button class="primary" type="submit" id="send" disabled>Отправить <span aria-hidden="true">↑</span></button></div><div id="council-options" class="council-options" hidden><label class="check"><input type="checkbox" id="council-elder" checked> Сэйра</label><label class="check"><input type="checkbox" id="council-younger" checked> Мию</label><label class="check"><input type="checkbox" id="chat-history" checked> История Аурэйи</label></div></form>
+      <form id="composer" class="composer"><label for="message" class="sr-only">Сообщение</label><textarea id="message" placeholder="Напиши своё поручение или просто поговори…" rows="3" maxlength="12000" required></textarea><div class="composer-footer"><div class="context-actions"><label id="council-field" class="check"><input type="checkbox" id="council"> Совет двора</label><label class="check"><input type="checkbox" id="include-memory"> Выбрать память</label></div><button class="primary" type="submit" id="send" disabled>Отправить <span aria-hidden="true">↑</span></button></div><div id="council-options" class="council-options" hidden><label class="check"><input type="checkbox" id="council-elder" checked> Сэйра</label><label class="check"><input type="checkbox" id="council-younger" checked> Мию</label><label class="check"><input type="checkbox" id="council-attendant"> Аяри</label><label class="check"><input type="checkbox" id="chat-history" checked> История Аурэйи</label></div></form>
       <p class="privacy-note" id="send-note">Сообщение отправляется только по кнопке.</p>
     </section>
     <section id="memory-panel" class="tab-panel" hidden></section>

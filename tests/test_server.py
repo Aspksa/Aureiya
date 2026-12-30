@@ -40,7 +40,7 @@ class ServerTests(unittest.TestCase):
     def test_state_and_memory_isolation(self):
         state = self.get("/api/state?agent=elder")["data"]
         self.assertEqual(state["agent"], "elder")
-        self.assertEqual(set(state["roles"]), {"empress","elder","younger"})
+        self.assertEqual(set(state["roles"]), {"empress","elder","younger","attendant"})
         self.post("/api/memory/add", {"agent":"elder","kind":"fact","title":"Секрет","text":"локальный факт"})
         self.assertTrue(self.get("/api/state?agent=elder")["data"]["memory"]["records"])
         self.assertFalse(self.get("/api/state?agent=younger")["data"]["memory"]["records"])
@@ -145,6 +145,28 @@ class ServerTests(unittest.TestCase):
         model="deepseek-ai/DeepSeek-V4.1-Flash Latest"
         self.post("/api/chat/configure",{"model":model,"free_only":False})
         self.assertEqual(self.get("/api/state?agent=elder&view=chat")["data"]["conversation"]["model"],model)
+
+    def test_attendant_chat_memory_and_calendar_authority(self):
+        self.post("/api/chat/configure",{"key":"test-only","model":"mock/free"})
+        p=self.post("/api/chat/preview",{"agent":"attendant","text":"Доброе утро"})["data"]
+        result=self.post("/api/chat/send",{"agent":"attendant","request_id":p["request_id"]})["data"]
+        self.assertEqual(result["status"],"complete")
+        self.assertTrue(self.get("/api/state?agent=attendant")["data"]["memory"]["records"])
+        self.assertFalse(self.get("/api/state?agent=elder")["data"]["memory"]["records"])
+        assigned=self.post("/api/tools/action",{"agent":"elder","action":"task_assign","title":"Подготовить завтрак","note":"Личное поручение","due_at":"2026-12-30T09:00:00+10:00","priority":"high"})["data"]
+        self.assertEqual(assigned["assigned_by"],"elder")
+        own=self.get("/api/state?agent=attendant&view=tools")["data"]["tools"]
+        self.assertEqual(own["tasks"][0]["title"],"Подготовить завтрак")
+        self.assertEqual(own["tasks"][0]["assigned_by"],"elder")
+        other=self.get("/api/state?agent=younger&view=tools")["data"]["tools"]
+        self.assertFalse(other["assigned_tasks"])
+        calendar=self.post("/api/tools/action",{"agent":"attendant","action":"calendar","start_date":"2026-12-28","offset_minutes":600})["data"]
+        self.assertTrue(any(t["title"]=="Подготовить завтрак" for day in calendar["days"] for t in day["tasks"]))
+        with self.assertRaises(HTTPError):self.post("/api/tools/action",{"agent":"younger","action":"calendar","start_date":"2026-12-28"})
+        self.post("/api/tools/action",{"agent":"attendant","action":"task_update","id":assigned["id"],"status":"done"})
+        elder=self.get("/api/state?agent=elder&view=tools")["data"]["tools"]
+        self.assertEqual(elder["assigned_tasks"][0]["status"],"done")
+        self.assertNotIn("note",elder["assigned_tasks"][0])
 
 
 if __name__ == "__main__":

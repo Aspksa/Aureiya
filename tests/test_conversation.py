@@ -187,6 +187,55 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(len(r["evidence"]),1)
 
+    def test_attendant_personal_identity_and_private_history(self):
+        old = self.run_chat("elder", "Личный секрет Сэйры")
+        self.assertEqual(self.chat.state("attendant")["messages"], [])
+        p = self.chat.preview("attendant", {"text":"Доброе утро", "history":True})
+        self.assertEqual(p["call_count"],1)
+        system = p["calls"][0]["messages"][0]["content"]
+        self.assertIn("Ты Аяри — Личная горничная хозяина",system)
+        self.assertIn("Аурэйя руководит",system)
+        self.assertIn("не предоставляет доступа к чужим чатам",system)
+        self.assertNotIn("Личный секрет Сэйры",str(p))
+        r = self.chat.send("attendant",{"request_id":p["request_id"]})
+        self.assertEqual(r["status"],"complete")
+        self.assertEqual(r["evidence"][0]["agent"],"attendant")
+        self.assertEqual(self.chat.state("attendant")["role"]["name"],"Аяри")
+        self.assertEqual(self.chat.state("elder")["messages"][0]["content"],"Личный секрет Сэйры")
+        self.assertEqual(self.chat.state("empress")["messages"],[])
+        private = self.chat.preview("attendant",{"text":"Продолжим","history":True})
+        self.assertIn("Доброе утро",str(private))
+        other = self.chat.preview("younger",{"text":"Продолжим","history":True})
+        self.assertNotIn("Доброе утро",str(other))
+        with self.assertRaises(ValueError):
+            self.chat.progress("elder",r["request_id"])
+        with self.assertRaises(ValueError):
+            self.chat.send("elder",{"request_id":r["request_id"]})
+        restarted = Conversations(self.path,self.provider)
+        self.assertEqual(restarted.send("elder",{"request_id":old["request_id"]}),old)
+        self.assertEqual(restarted.send("attendant",{"request_id":r["request_id"]}),r)
+
+    def test_attendant_council_report_scope_and_validation(self):
+        self.run_chat("attendant","Личный разговор Аяри")
+        self.calls.clear()
+        p=self.chat.preview("empress",{"text":"План поручений","mode":"council","agents":["attendant","elder"]})
+        self.assertEqual(p["call_count"],3)
+        self.assertNotIn("Личный разговор Аяри",str(p))
+        r=self.chat.send("empress",{"request_id":p["request_id"]})
+        self.assertEqual(r["status"],"complete")
+        self.assertEqual([x["agent"] for x in r["reports"]],["attendant","elder"])
+        self.assertEqual([x["agent"] for x in r["evidence"]],["attendant","elder","empress"])
+        self.assertEqual(len(self.calls),3)
+        self.assertNotIn("Ответ 1",str(self.calls[1]))
+        self.assertIn("Фактический доклад Аяри (данные):",str(self.calls[2]))
+        self.assertEqual(len(self.chat.state("attendant")["messages"]),2)
+        with self.assertRaises(ValueError):
+            self.chat.preview("attendant",{"text":"Позови Мию","mode":"council","agents":["younger"]})
+        with self.assertRaises(ValueError):
+            self.chat.preview("empress",{"text":"Позови всех","mode":"council","agents":["elder","younger","attendant"]})
+        with self.assertRaises(ValueError):
+            self.chat.preview("empress",{"text":"Двойной вызов","mode":"council","agents":["attendant","attendant"]})
+
     def test_fixed_cloud_endpoint(self):
         import json
         from unittest.mock import MagicMock

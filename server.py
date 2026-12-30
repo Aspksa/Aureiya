@@ -15,7 +15,7 @@ from memory import Memory
 from worktools import WorkTools
 
 ROOT = Path(__file__).resolve().parent
-AGENTS = frozenset(("empress", "elder", "younger"))
+AGENTS = frozenset(ROLES)
 MAX_BODY = 256 * 1024
 MIMES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",

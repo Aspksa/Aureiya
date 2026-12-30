@@ -18,3 +18,25 @@
 .council-options[hidden]{display:none!important}
 .paid-note{color:#d8b576!important}
 .context-exact{font:400 12px/1.6 var(--sans);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid rgba(204,164,108,.22);border-radius:8px;background:#111519}
+.personal-service{margin-top:16px;padding:13px 0 0 12px;border-top:1px solid #444039;min-width:0}
+.personal-service .eyebrow{letter-spacing:1.9px;padding-left:4px}
+.personal-role{margin-top:7px}
+.role-mark.jade,.role-avatar.attendant{border-color:#496b60;color:#90c6b3;background:#172b27}
+.personal-desk{display:flex;align-items:center;gap:8px;margin:2px 0 0 26px;padding:6px 9px;width:calc(100% - 26px);color:var(--muted);text-align:left;font-size:12px;border-left:1px solid #45655b}
+.personal-desk:hover{color:#a6d7c8;background:#182b28}
+.personal-desk svg{width:16px;height:16px;color:#90c6b3}
+.personal-desk span{margin-left:auto;color:var(--dim)}
+.role-row.working .role-mark{box-shadow:0 0 15px #8fbb9766;animation:pulse 1.6s ease-in-out infinite}
+@media(min-width:851px) and (max-height:1000px){
+ .court{padding-top:8px;max-height:calc(100vh - 34px);overflow-y:auto;scrollbar-width:thin}
+ .court h1{font-size:clamp(28px,2.6vw,36px);margin-top:10px}
+ .court-intro p{margin-top:7px}
+ .constellation{width:min(100%,310px);margin:7px auto 2px}
+ .core-empress .core-face{width:90px;height:90px}
+ .core-face{width:60px;height:60px}
+ .line{margin:8px 0 12px}
+ .role-list{gap:1px;margin-top:5px}
+ .role-row{padding:7px 10px}
+ .personal-service{margin-top:10px;padding-top:10px}
+}
+@media(max-width:850px){.personal-service{margin:0;padding:8px 0 0;border-top:1px solid var(--border)}.personal-service .eyebrow{display:none}.personal-role{margin:0}.personal-desk{margin-top:0}}

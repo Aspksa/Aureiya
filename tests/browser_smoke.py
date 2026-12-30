@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from datetime import datetime,timezone,timedelta
 from playwright.sync_api import sync_playwright, expect
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -184,6 +185,60 @@ def main():
                 expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
                 assert len(calls)==8
                 assert any("Проверь Preview" in m.get("content","") for m in calls[-1])
+                # The owner's personal maid is a fourth isolated personality.
+                page.locator("[data-tab=tools]").click()
+                expect(page.get_by_role("button",name="+ Поручить Аяри",exact=True)).to_be_visible()
+                page.get_by_role("button",name="+ Поручить Аяри",exact=True).click()
+                page.locator("#modal input[type=text]").fill("Подготовить ежедневный план")
+                page.locator("#modal textarea").fill("Только для Аяри")
+                today=datetime.now(timezone(timedelta(hours=10))).date().isoformat()
+                page.locator("#modal input[type=datetime-local]").fill(today+"T23:59")
+                page.locator("#modal button[type=submit]").click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(page.locator("#tools-panel")).to_contain_text("Подготовить ежедневный план")
+                expect(page.locator("#tools-panel")).not_to_contain_text("Только для Аяри")
+                page.locator("#attendant-desk").click()
+                expect(page.locator("#role-name")).to_have_text("Аяри")
+                expect(page.locator("#tools-panel")).to_contain_text("Календарь Аяри")
+                expect(page.locator(".attendant-day")).to_have_count(7)
+                day=page.locator(".attendant-day[data-date='"+today+"']")
+                day.click()
+                task=page.locator(".attendant-schedule .attendant-task-row").filter(has_text="Подготовить ежедневный план")
+                expect(task).to_contain_text("От Аурэйи")
+                task.click()
+                expect(page.locator("#modal")).to_contain_text("Только для Аяри")
+                page.get_by_role("button",name="Выполнено",exact=True).click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(task).to_contain_text("Выполнено")
+                # Private day task must not be visible to the other supervisors.
+                page.get_by_role("button",name="+ Поручение",exact=True).click()
+                page.locator("#modal input[type=text]").fill("Личное дело Аяри")
+                page.locator("#modal textarea").fill("Личная заметка")
+                page.locator("#modal button[type=submit]").click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                page.get_by_role("button",name="Все поручения",exact=True).click()
+                expect(page.locator(".attendant-schedule")).to_contain_text("Личное дело Аяри")
+                page.locator(".core[data-agent=elder]").click()
+                expect(page.locator("#role-name")).to_have_text("Сэйра")
+                page.locator("[data-tab=tools]").click()
+                expect(page.locator("#tools-panel")).to_contain_text("Поручения Аяри")
+                expect(page.locator("#tools-panel")).not_to_contain_text("Подготовить ежедневный план")
+                expect(page.locator("#tools-panel")).not_to_contain_text("Личное дело Аяри")
+                page.locator(".core[data-agent=empress]").click()
+                expect(page.locator("#role-name")).to_have_text("Аурэйя")
+                page.locator("[data-tab=tools]").click()
+                expect(page.locator(".attendant-delegation .attendant-task-row")).to_contain_text("Выполнено")
+                page.locator(".personal-role[data-agent=attendant]").click()
+                expect(page.locator("#role-name")).to_have_text("Аяри")
+                expect(page.locator("#messages")).not_to_contain_text("Проверь выбранную память")
+                page.locator("#message").fill("Доброе утро, Аяри")
+                page.locator("#send").click()
+                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
+                assert len(calls)==9
+                assert "Аяри" in calls[-1][0]["content"]
+                page.locator("[data-tab=memory]").click()
+                expect(page.locator("#memory-panel")).to_contain_text("Доброе утро, Аяри")
+                expect(page.locator("#memory-panel")).not_to_contain_text("Проверь выбранную память")
                 assert not errors,errors
                 browser.close()
         finally:

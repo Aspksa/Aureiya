@@ -3,7 +3,8 @@ const $=id=>document.getElementById(id);
 const roleDefaults={
  empress:{name:"Аурэйя",title:"Императрица",description:"Гордая, проницательная, рассудительная.",letter:"A",greeting:"Я выслушаю тебя и, если нужно, призову сестёр. С чего начнём, хозяин?"},
  elder:{name:"Сэйра",title:"Старшая сестра",description:"Спокойная, внимательная и строгая к деталям.",letter:"S",greeting:"Позволь мне помочь с твоими делами. Мы разберёмся спокойно и по порядку."},
- younger:{name:"Мию",title:"Младшая сестра",description:"Любопытная, находчивая, с искрой озорства.",letter:"M",greeting:"У меня уже столько вопросов к миру! Что сегодня будем искать, изучать или придумывать?"}
+ younger:{name:"Мию",title:"Младшая сестра",description:"Любопытная, находчивая, с искрой озорства.",letter:"M",greeting:"У меня уже столько вопросов к миру! Что сегодня будем искать, изучать или придумывать?"},
+ attendant:{name:"Аяри",title:"Личная горничная хозяина",description:"Нежная, внимательная, собранная и чуть шутливая.",letter:"Я",greeting:"Добрый день, хозяин. Чем займёмся сегодня? Твои дела и календарь ждут в моей личной службе."}
 };
 let currentAgent="empress", currentTab="chat", data=null,csrf="",loadVersion=0,busy=false;
 const drafts={}, contextByAgent={}, councilByAgent={};
@@ -33,25 +34,26 @@ function status(text="",error=false){$("status").textContent=text;$("status").cl
 function error(err){status(err?.message||String(err),true)}
 function chatReady(){return Boolean(data&&data.agent===currentAgent&&data.view==="chat")}
 function setBusy(next){busy=next;$("send").disabled=next||!chatReady();$("settings").disabled=next;
- for(const c of document.querySelectorAll(".core"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));syncComposer();
+ for(const c of document.querySelectorAll(".core,.role-row"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));syncComposer();
 }
-function selectedSisters(){return currentAgent==="empress"&&$("council").checked?[...($("council-elder").checked?["elder"]:[]),...($("council-younger").checked?["younger"]:[])]:[]}
+function selectedSisters(){return currentAgent==="empress"&&$("council").checked?[...($("council-elder").checked?["elder"]:[]),...($("council-younger").checked?["younger"]:[]),...($("council-attendant").checked?["attendant"]:[])]:[]}
 function syncComposer(){
  const enabled=currentAgent==="empress"&&$("council").checked;
  $("council-options").hidden=!enabled;
  const chosen=selectedSisters(),c=state(),count=enabled?chosen.length+1:1;
  const price=c.price==="free"?"Бесплатно по API":c.price==="public_preview"?"Preview по тарифу · цена API не проверена":c.price==="paid"?"Платная модель":"Тариф не подтверждён";
- const parts=c.configured?[price,enabled&&!chosen.length?"Выбери сестру":count+" вызов"+(count===1?"":"а"),"Отправка в Cloud.ru"]:[ "Выбери модель в настройках"];
+ const parts=c.configured?[price,enabled&&(!chosen.length||chosen.length>2)?"Выбери 1–2 помощниц":count+" вызов"+(count===1?"":"а"),"Отправка в Cloud.ru"]:[ "Выбери модель в настройках"];
  if(contextByAgent[currentAgent]?.length)parts.push("Память: "+contextByAgent[currentAgent].length);
  $("send-note").textContent=parts.join(" · ");
  $("send-note").classList.toggle("paid-note",c.configured&&c.price!=="free"&&c.price!=="public_preview");
- $("send").disabled=busy||!chatReady()||(enabled&&!chosen.length)
+ $("send").disabled=busy||!chatReady()||(enabled&&(!chosen.length||chosen.length>2))
 }
 function header(){
  $("send").disabled=busy||!chatReady();
  const r=role(currentAgent);$("role-avatar").textContent=r.letter;$("role-avatar").className="role-avatar "+currentAgent;$("role-name").textContent=r.name;$("role-caption").textContent=String(r.title||"").toUpperCase();$("role-desc").textContent=r.description;
  const c=state();$("model-indicator").textContent=c.configured?c.model+(c.price==="free"?" · Бесплатно":c.price==="public_preview"?" · Preview":""):(c.model?"Нужен API-ключ":"Модель не выбрана");$("model-indicator").classList.toggle("free-model",c.price==="free");$("model-indicator").title=c.model||"Настройте модель Cloud.ru";
  $("council-field").hidden=currentAgent!=="empress";
+ document.querySelector("[data-tab=tools]").textContent=currentAgent==="attendant"?"Календарь и дела":"Поручения";
  $("include-memory").checked=Boolean(contextByAgent[currentAgent]?.length);
  for(const b of document.querySelectorAll("[data-agent]")){const selected=b.dataset.agent===currentAgent;b.classList.toggle("selected",selected);b.setAttribute("aria-pressed",String(selected))}
  $("footer-status").textContent=data?"Хранение на этом компьютере":"Нет соединения с локальным сервером";syncComposer()
@@ -76,7 +78,7 @@ function renderChat(){
  const messages=rows(state().messages);
  if(!messages.length&&!(activeRun&&activeRun.agent===currentAgent)){const welcome=e("div","welcome");append(welcome,e("div","welcome-mark","✧"),e("h3","","Добро пожаловать"),e("p","",role(currentAgent).greeting));host.append(welcome)}
  const requests=new Map(rows(state().requests).map(x=>[x.request_id,x]));
- for(const m of messages){const user=m.role==="user",node=e("article","message "+(user?"user":"assistant"));append(node,e("div","msg-label",user?"Хозяин":role(currentAgent).name),e("div","message-text",m.content||""),m.created_at?e("time","",formatDate(m.created_at)):null);if(!user){const q=requests.get(m.request_id);if(q&&rows(q.reports).length){const details=e("details","preview-block");details.append(e("summary","","Доклады сестёр · "+q.reports.length));for(const rep of q.reports)details.append(reportCard(rep));node.append(details)}}host.append(node)}
+ for(const m of messages){const user=m.role==="user",node=e("article","message "+(user?"user":"assistant"));append(node,e("div","msg-label",user?"Хозяин":role(currentAgent).name),e("div","message-text",m.content||""),m.created_at?e("time","",formatDate(m.created_at)):null);if(!user){const q=requests.get(m.request_id);if(q&&rows(q.reports).length){const details=e("details","preview-block");details.append(e("summary","",(q.reports.some(r=>r.agent==="attendant")?"Доклады двора · ":"Доклады сестёр · ")+q.reports.length));for(const rep of q.reports)details.append(reportCard(rep));node.append(details)}}host.append(node)}
  for(const q of rows(state().requests).filter(x=>["unknown","failed","cancelled","partial"].includes(x.status))){
   const item=e("article","card");append(item,e("div","meta","Поручение · "+q.status),e("p","",q.error||"Результат не подтверждён. Повторный вызов не выполняется автоматически."));for(const rep of rows(q.reports))item.append(reportCard(rep));if(q.partial_text)item.append(e("div","meta","Незавершённый фрагмент (не принят как ответ)"),e("div","message-text",q.partial_text));host.append(item)
  }
@@ -214,10 +216,10 @@ $("composer").addEventListener("submit",evt=>{
  evt.preventDefault();if(busy||!chatReady())return;
  const text=$("message").value.trim();if(!text)return;
  saveDraft();const agent=currentAgent,agents=selectedSisters(),council=agent==="empress"&&$("council").checked;
- if(council&&!agents.length){status("Выбери хотя бы одну сестру.",true);return}
+ if(council&&(!agents.length||agents.length>2)){status("Выбери одну или две помощницы.",true);return}
  prepare(text,agent,agents,council?$("chat-history").checked:true)
 });
-for(const id of ["council","council-elder","council-younger","chat-history"])$(id).addEventListener("change",syncComposer);
+for(const id of ["council","council-elder","council-younger","council-attendant","chat-history"])$(id).addEventListener("change",syncComposer);
 $("message").addEventListener("input",saveDraft);$("message").addEventListener("keydown",evt=>{if(evt.key==="Enter"&&(evt.ctrlKey||evt.metaKey)&&!busy){evt.preventDefault();$("composer").requestSubmit()}});
 $("include-memory").addEventListener("change",()=>{if($("include-memory").checked)chooseContext();else{contextByAgent[currentAgent]=[];syncComposer()}});
 function addMemory(){
@@ -263,8 +265,9 @@ function searchPanel(){
  form.addEventListener("submit",evt=>{evt.preventDefault();const q=query.value.trim(),s=source.value,agent=currentAgent;if(!q)return;const host=modal("Поиск в интернете");host.append(e("p","",q),e("p","field-hint","Только этот запрос отправится выбранному публичному источнику. История чата, память, документы и ключ Cloud.ru не передаются."),append(e("div","form-actions"),button("Отмена",closeModal),button("Подтвердить поиск",async evt=>{const trigger=evt.currentTarget;trigger.disabled=true;try{const response=await api("/api/tools/search",{agent,query:q,source:s});closeModal();const list=Array.isArray(response)?response:rows(response.results||response.items);results.replaceChildren(e("p","fine","Найденные сведения не являются независимой проверкой фактов."));if(!list.length)results.append(empty("Результатов нет."));for(const f of list)results.append(findingCard(f,false))}catch(err){host.append(e("p","field-hint",err.message));trigger.disabled=false}},"primary")))});return append(e("div"),form,results)
 }
 function renderTools(){
+ if(currentAgent==="attendant")return renderAttendantStudio();
  const host=$("tools-panel");host.replaceChildren(panelHeading("Рабочий кабинет","Реальные задачи, документы, открытые источники. Никаких фоновых платных вызовов."));
- const reminders=work().reminders||{},tasks=rows(work().tasks),grid=e("div","metric-grid");grid.append(metric("Открытые дела",tasks.filter(x=>x.status!=="done"&&x.status!=="cancelled").length),metric("Просрочено",Array.isArray(reminders.overdue)?reminders.overdue.length:reminders.overdue??tasks.filter(x=>x.overdue).length),metric("Напоминания",reminders.count??0));host.append(grid);
+ const reminders=work().reminders||{},tasks=rows(work().tasks),grid=e("div","metric-grid");grid.append(metric("Открытые дела",tasks.filter(x=>x.status!=="done"&&x.status!=="cancelled").length),metric("Просрочено",Array.isArray(reminders.overdue)?reminders.overdue.length:reminders.overdue??tasks.filter(x=>x.overdue).length),metric("Напоминания",reminders.count??0));host.append(grid,supervisorDelegationSection());
  if(rows(work().overview).length){const c=e("div","card");c.append(e("h4","","Состояние двора"));for(const q of work().overview)c.append(e("p","detail",role(q.agent).name+" · открыто "+q.open+" · выполнено "+q.done+" · просрочено "+q.overdue));host.append(c)}
  host.append(append(e("div","panel-heading"),e("h4","","Поручения"),button("+ Новое",()=>addTask(),"primary")));if(!tasks.length)host.append(empty("Пока нет поручений."));else for(const t of tasks)host.append(taskCard(t));
  host.append(append(e("div","panel-heading"),e("h4","","Документы"),button("+ Документ",addDocument,"secondary")));const docs=rows(work().documents);if(!docs.length)host.append(empty("Личный архив документов пуст."));else for(const doc of docs)host.append(documentCard(doc));
@@ -273,6 +276,7 @@ function renderTools(){
 }
 $("settings").addEventListener("click",configure);$("modal-close").addEventListener("click",()=>{closeModal();header()});$("modal").addEventListener("cancel",()=>{modalVersion++;header()});
 for(const b of document.querySelectorAll("[data-agent]"))b.addEventListener("click",()=>selectAgent(b.dataset.agent));
+$("attendant-desk").addEventListener("click",async()=>{await selectAgent("attendant");if(currentAgent==="attendant")showTab("tools")});
 for(const b of document.querySelectorAll(".tabs button"))b.addEventListener("click",()=>showTab(b.dataset.tab));
 async function start(){try{const session=await api("/api/session");csrf=session.csrf;if(!csrf)throw Error("Не удалось получить локальную сессию");$("message").value=readDraft(currentAgent);await refresh()}catch(err){error(err);header()}}
 start();

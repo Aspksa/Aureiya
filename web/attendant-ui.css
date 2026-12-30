@@ -1,0 +1,69 @@
+/* Ayari's quiet, local work calendar. */
+.attendant-heading,.attendant-delegation-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:16px}
+.attendant-heading h3{font-size:29px;line-height:1.15;margin:5px 0}
+.attendant-heading p,.attendant-delegation-head p{font-size:12px;color:var(--muted)}
+.attendant-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:20px}
+.attendant-stat{padding:12px 14px;border:1px solid var(--border);background:#121619;border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:5px}
+.attendant-stat span{font-size:11px;color:var(--muted);line-height:1.35}
+.attendant-stat strong{font:26px var(--serif);color:var(--gold-bright)}
+.attendant-stat.late strong{color:#e4a09a}
+.attendant-calendar{border:1px solid var(--border);border-radius:12px;padding:14px;background:#111518;margin-bottom:23px}
+.attendant-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
+.attendant-calendar-range{font-size:18px;color:var(--ink);line-height:1.35}
+.attendant-calendar-nav{display:flex;align-items:center;gap:5px;flex:none}
+.attendant-calendar-nav .secondary{padding:6px 9px}
+.attendant-nav-button{width:30px;height:30px;border:1px solid var(--border);border-radius:8px;color:var(--gold-bright);font-size:22px;line-height:1}
+.attendant-nav-button:hover,.attendant-day:hover{background:#242421}
+.attendant-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.attendant-day{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border:1px solid transparent;border-radius:9px;padding:9px 3px;color:var(--ink);min-height:91px}
+.attendant-day-name{font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--dim)}
+.attendant-day-number{font:26px var(--serif)}
+.attendant-day-count{font-size:10px;line-height:1.4;color:var(--muted);white-space:nowrap;min-height:15px}
+.attendant-day.selected{background:#262117;border-color:#947344;color:var(--gold-bright)}
+.attendant-day.today:not(.selected){border-color:#4f4839}
+.attendant-day.today .attendant-day-name,.attendant-day.selected .attendant-day-name{color:var(--gold)}
+.attendant-day.late .attendant-day-count{color:#e4a09a}
+.attendant-schedule-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.attendant-schedule-heading h4{font-size:21px;text-transform:none}
+.attendant-schedule-heading .secondary{padding:6px 10px}
+.attendant-task-list{min-width:0}
+.attendant-task-row{width:100%;display:flex;align-items:center;gap:10px;text-align:left;border-bottom:1px solid var(--border);padding:13px 5px}
+.attendant-task-row:hover{background:#202327;border-radius:7px}
+.attendant-task-indicator{width:17px;height:17px;flex:none;border:1px solid #6f7372;border-radius:50%;display:grid;place-items:center;font-size:12px;color:var(--muted)}
+.attendant-task-indicator.in_progress{border-color:var(--gold);background:#9e80562d}
+.attendant-task-indicator.done{border-color:#7c9f8c;color:#a6c7ad;background:#1f3829}
+.attendant-task-indicator.late{border-color:#b67d78;color:#e4a09a;background:#3b2425}
+.attendant-task-text{flex:1;min-width:0;display:grid;gap:4px}
+.attendant-task-title{font-size:14px;font-weight:550;overflow-wrap:anywhere;line-height:1.4}
+.attendant-task-inf{font-size:10px;color:var(--muted);display:flex;gap:4px;flex-wrap:wrap;line-height:1.4}
+.attendant-origin{color:var(--gold);font-size:11px}
+.attendant-task-state{font-size:10px;border:1px solid #3c403f;padding:4px 8px;border-radius:14px;flex:none;color:var(--muted);white-space:nowrap}
+.attendant-task-state.in_progress{border-color:#766440;color:var(--gold)}
+.attendant-task-state.done{border-color:#45674e;color:#a6c7ad}
+.attendant-task-state.late{border-color:#7e4848;color:#e4a09a}
+.attendant-row-chevron{color:var(--dim);font-size:20px}
+.attendant-day-empty{text-align:center;padding:24px 12px;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:7px}
+.attendant-day-empty h4{color:var(--ink);font-size:19px}
+.attendant-day-empty p{font-size:12px}
+.attendant-empty-symbol{font-size:24px;color:var(--gold);opacity:.75}
+.attendant-empty{color:var(--muted);font-size:12px;padding:10px 0}
+.attendant-backlog{display:grid;gap:8px;margin-top:18px}
+.attendant-backlog-group{border:1px solid var(--border);border-radius:9px;background:#121619;padding:0 12px}
+.attendant-backlog-group summary{font-size:13px;color:var(--muted);cursor:pointer;padding:12px 0;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.attendant-backlog-group summary:before{content:"›";font-size:16px;color:var(--gold);margin-right:2px}
+.attendant-backlog-group[open] summary:before{transform:rotate(90deg)}
+.attendant-backlog-group summary>span:first-child{margin-right:auto}
+.attendant-group-count{font-size:11px;color:var(--gold)}
+.attendant-local-note{margin-top:22px;color:var(--dim);font-size:10px;display:flex;align-items:flex-start;gap:7px}
+.attendant-note-dot{width:6px;height:6px;border-radius:50%;background:#79a98b;flex:none;margin-top:5px}
+.attendant-detail-meta{display:flex;gap:10px;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:12px;margin:6px 0 16px}
+.attendant-detail-body{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.8;min-height:80px;max-height:42vh;overflow:auto;padding:15px 0}
+.attendant-task-more{margin-top:10px;font-size:11px;color:var(--dim)}
+.attendant-task-more summary{cursor:pointer;width:max-content}
+.attendant-task-more .inline{margin-top:12px}
+.attendant-delegation{border:1px solid var(--border);background:#13171a;padding:15px;border-radius:10px;margin:14px 0 20px}
+.attendant-delegation-head{margin-bottom:8px}
+.attendant-delegation-head h4{font-size:20px;margin:3px 0 5px}
+.attendant-pagination{display:flex;align-items:center;justify-content:space-between;margin:12px 0;color:var(--muted);font-size:11px}
+@media(max-width:750px){.attendant-calendar-range{font-size:15px}.attendant-calendar{padding:10px}.attendant-week{gap:2px}.attendant-day{min-height:80px}.attendant-day-number{font-size:22px}.attendant-day-count{font-size:9px}.attendant-stat{padding:9px 8px;display:block}.attendant-stat span{display:block}.attendant-stat strong{font-size:23px}.attendant-task-row{gap:5px}.attendant-row-chevron{display:none}.attendant-task-state{padding:3px 5px;font-size:9px}}
+@media(max-width:450px){.attendant-calendar-head{flex-wrap:wrap}.attendant-calendar-nav{margin-left:auto}.attendant-day-name{font-size:9px}.attendant-delegation-head{align-items:flex-start;flex-wrap:wrap}.attendant-heading h3{font-size:24px}}
