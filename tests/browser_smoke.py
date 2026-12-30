@@ -65,10 +65,10 @@ def main():
                 page.locator(".core[data-agent=elder]").click()
                 expect(page.locator("#role-name")).to_have_text("Сэйра")
                 page.locator("#message").fill("Проверь документ")
-                page.locator("#send").click()
-                expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
                 assert not calls
-                page.get_by_role("button",name="Подтвердить",exact=True).click()
+                expect(page.locator("#send-note")).to_contain_text("Бесплатно по API")
+                page.locator("#send").click()
+                expect(page.locator("#modal")).not_to_be_visible()
                 expect(page.locator(".live-content")).to_have_text("Проверка:")
                 expect(page.locator(".tabs button[data-tab='memory']")).to_be_enabled()
                 page.locator("[data-tab=memory]").click()
@@ -105,12 +105,14 @@ def main():
                 expect(page.locator("#role-name")).to_have_text("Аурэйя")
                 page.locator("#message").fill("Сравните решения")
                 page.locator("#council").check()
-                page.locator("#send").click()
-                expect(page.locator("#modal-title")).to_have_text("Состав совета")
-                page.locator("#modal button[type=submit]").click()
-                expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
+                expect(page.locator("#council-options")).to_be_visible()
+                page.locator("#council-elder").uncheck();page.locator("#council-younger").uncheck()
+                expect(page.locator("#send")).to_be_disabled()
+                page.locator("#council-elder").check();page.locator("#council-younger").check()
+                expect(page.locator("#send-note")).to_contain_text("3 вызова")
                 assert len(calls)==1
-                page.get_by_role("button",name="Подтвердить",exact=True).click()
+                page.locator("#send").click()
+                expect(page.locator("#modal")).not_to_be_visible()
                 expect(page.locator("#messages")).to_contain_text("Доклады сестёр")
                 assert len(calls)==4
                 page.locator("#messages summary").click()
@@ -134,22 +136,54 @@ def main():
                 expect(page.locator("#model-indicator")).to_have_text("GigaChat/GigaChat-4-708B-A41 · Preview")
                 page.locator("#council").uncheck()
                 page.locator("#message").fill("Проверь Preview")
-                page.locator("#send").click()
-                expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
-                expect(page.locator("#modal")).to_contain_text("подтверждение владельца")
+                expect(page.locator("#send-note")).to_contain_text("Preview по тарифу")
                 assert len(calls)==4
-                page.get_by_role("button",name="Подтвердить",exact=True).click()
+                page.locator("#send").click()
+                expect(page.locator("#modal")).not_to_be_visible()
                 expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
                 assert len(calls)==5 and models[-1]=="GigaChat/GigaChat-4-708B-A41"
                 page.locator("#message").fill("Проверь восстановление потока")
                 page.locator("#send").click()
-                expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
-                page.get_by_role("button",name="Подтвердить",exact=True).click()
+                expect(page.locator("#modal")).not_to_be_visible()
                 expect(page.locator(".live-content")).to_have_text("Проверка:")
                 page.reload()
                 expect(page.locator("#messages")).to_contain_text("Проверь восстановление потока")
                 expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
                 assert len(calls)==6
+                # Paid selection intentionally authorized once in settings.
+                catalog_fail[0]=False
+                page.locator("#settings").click()
+                expect(page.locator("#modal")).to_contain_text("API вернул: 3")
+                expect(page.locator("[data-model-id='demo/paid']")).to_be_visible()
+                page.locator("[data-model-id='demo/paid']").click()
+                page.get_by_text("Разрешаю выбор платной или непроверенной модели",exact=True).click()
+                page.locator("#modal button[type=submit]").click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(page.locator("#send-note")).to_contain_text("Платная модель")
+                page.locator("#message").fill("Одна платная отправка (тестовый провайдер)")
+                assert len(calls)==6
+                page.locator("#send").click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
+                assert len(calls)==7 and models[-1]=="demo/paid"
+                # Deliberately selected memory is inspected before it is added;
+                # the following send remains one-click even on a paid model.
+                page.locator("#include-memory").check()
+                expect(page.locator("#modal-title")).to_have_text("Контекст беседы")
+                source=page.locator("#modal .card.check").filter(has_text="Проверь Preview").first
+                expect(source).to_be_visible()
+                source.locator("input").check()
+                page.get_by_role("button",name="Применить",exact=True).click()
+                expect(page.locator("#modal .context-exact")).to_contain_text("Проверь Preview")
+                page.get_by_role("button",name="Добавить в контекст",exact=True).click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(page.locator("#send-note")).to_contain_text("Память: 1")
+                page.locator("#message").fill("Проверь выбранную память")
+                page.locator("#send").click()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
+                assert len(calls)==8
+                assert any("Проверь Preview" in m.get("content","") for m in calls[-1])
                 assert not errors,errors
                 browser.close()
         finally:

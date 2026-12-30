@@ -33,7 +33,19 @@ function status(text="",error=false){$("status").textContent=text;$("status").cl
 function error(err){status(err?.message||String(err),true)}
 function chatReady(){return Boolean(data&&data.agent===currentAgent&&data.view==="chat")}
 function setBusy(next){busy=next;$("send").disabled=next||!chatReady();$("settings").disabled=next;
- for(const c of document.querySelectorAll(".core"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));
+ for(const c of document.querySelectorAll(".core"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));syncComposer();
+}
+function selectedSisters(){return currentAgent==="empress"&&$("council").checked?[...($("council-elder").checked?["elder"]:[]),...($("council-younger").checked?["younger"]:[])]:[]}
+function syncComposer(){
+ const enabled=currentAgent==="empress"&&$("council").checked;
+ $("council-options").hidden=!enabled;
+ const chosen=selectedSisters(),c=state(),count=enabled?chosen.length+1:1;
+ const price=c.price==="free"?"Бесплатно по API":c.price==="public_preview"?"Preview по тарифу · цена API не проверена":c.price==="paid"?"Платная модель":"Тариф не подтверждён";
+ const parts=c.configured?[price,enabled&&!chosen.length?"Выбери сестру":count+" вызов"+(count===1?"":"а"),"Отправка в Cloud.ru"]:[ "Выбери модель в настройках"];
+ if(contextByAgent[currentAgent]?.length)parts.push("Память: "+contextByAgent[currentAgent].length);
+ $("send-note").textContent=parts.join(" · ");
+ $("send-note").classList.toggle("paid-note",c.configured&&c.price!=="free"&&c.price!=="public_preview");
+ $("send").disabled=busy||!chatReady()||(enabled&&!chosen.length)
 }
 function header(){
  $("send").disabled=busy||!chatReady();
@@ -42,7 +54,7 @@ function header(){
  $("council-field").hidden=currentAgent!=="empress";
  $("include-memory").checked=Boolean(contextByAgent[currentAgent]?.length);
  for(const b of document.querySelectorAll("[data-agent]")){const selected=b.dataset.agent===currentAgent;b.classList.toggle("selected",selected);b.setAttribute("aria-pressed",String(selected))}
- $("footer-status").textContent=data?"Хранение на этом компьютере":"Нет соединения с локальным сервером"
+ $("footer-status").textContent=data?"Хранение на этом компьютере":"Нет соединения с локальным сервером";syncComposer()
 }
 async function refresh(render=true){
  const version=++loadVersion,agent=currentAgent;
@@ -116,12 +128,14 @@ async function chooseContext(){
  const apply=button("Применить",async()=>{apply.disabled=true;try{
   const fresh=[];for(const id of selected.keys()){const item=await api("/api/memory/detail",{agent,type:id.startsWith("l:")?"lesson":"record",id:id.slice(2)});fresh.push(contextItem(item))}
   if(!live())return;if(fresh.map(x=>x.text).join("\n\n").length>12000)throw Error("Контекст больше 12 000 символов. Выбери меньше записей.");
-  contextByAgent[agent]=fresh;header();closeModal();
+  if(!fresh.length){contextByAgent[agent]=[];header();closeModal();return}
+  host.replaceChildren(e("p","field-hint","Эти точные записи будут добавлены к следующему сообщению Cloud.ru. Остальная память останется локальной."));
+  for(const item of fresh)host.append(e("pre","context-exact",item.text));
+  host.append(append(e("div","form-actions"),button("Назад",()=>chooseContext()),button("Добавить в контекст",()=>{if(!live())return;contextByAgent[agent]=fresh;header();closeModal()},"primary")));
  }catch(err){if(live())host.append(e("p","field-hint",err.message))}finally{apply.disabled=false}},"primary");
  append(host,e("p","field-hint","Выбери записи из личной памяти. Модель увидит только выбранные источники после подтверждения."),append(e("div","search-row"),search,searchButton,allButton),count,list,nav,append(e("div","form-actions"),button("Отмена",()=>{closeModal();header()}),button("Очистить",()=>{selected.clear();load(offset);updateCount()}),apply));
  updateCount();await load(0);
 }
-function formatCalls(preview,host){for(const [i,call] of rows(preview.calls).entries()){const block=e("details","preview-block");block.open=true;block.append(e("summary","",String(i+1)+". "+role(call.agent).name));for(const m of rows(call.messages)){block.append(e("div","meta",m.role),e("pre","",typeof m.content==="string"?m.content:JSON.stringify(m,null,2)))}host.append(block)}}
 function updateLiveChat(){
  const host=$("messages"),run=activeRun;
  if(!run||run.agent!==currentAgent||currentTab!=="chat"||run.finished){host.querySelectorAll("[data-live]").forEach(n=>n.remove());return}
@@ -181,19 +195,31 @@ function resumePending(){
  if(!pending)return;
  const run={id:pending.request_id,agent:currentAgent,question:pending.question,info:pending,finished:false,sendFailed:true};activeRun=run;setBusy(true);updateLiveChat();pollRun(run);
 }
-function sendPreview(preview,original,agent){
- const host=modal("Подтверждение отправки");append(host,e("p","",preview.model+" · "+preview.call_count+" вызов(а)"),e("p","field-hint",(preview.price==="free"?"По свежему каталогу API обе цены нулевые. Free First: "+(preview.free_only?"включён":"не включён")+". ":preview.price==="public_preview"?"GigaChat Preview: публичный тариф на "+preview.public_tariff_date+" и подтверждение владельца. Текущий тариф по API не подтверждён. ":preview.price==="paid"?"В каталоге указана платная модель. ":"Стоимость не подтверждена. ")+"Выбранные сообщения будут переданы Cloud.ru. Если ответ потеряется, повторной отправки автоматически не будет."));
- if(preview.mode==="council")host.append(e("p","field-hint","Доклады выбранных сестёр создаются независимо и будут вставлены в указанные места итогового запроса императрицы."));
- formatCalls(preview,host);host.append(append(e("div","form-actions"),button("Отмена",closeModal),button("Подтвердить",()=>{closeModal();beginRun(preview,original,agent)},"primary")));
-}
 async function prepare(text,agent,agents,history){
  if(agent!==currentAgent||!chatReady()){status("Дождись загрузки беседы.");return}
  if(!state().configured){configure();return}
- try{setBusy(true);status("Подготовка контекста…");const context=(contextByAgent[agent]||[]).map(x=>x.text).join("\n\n");if(context.length>12000)throw Error("Контекст длиннее 12 000 символов. Выбери меньше записей.");const request={agent,text,mode:agents.length?"council":"direct",agents,context,history};if(context)request.context_refs=(contextByAgent[agent]||[]).map(x=>x.id);const preview=await api("/api/chat/preview",request);if(agent!==currentAgent)return;status();sendPreview(preview,text,agent)}catch(err){error(err)}finally{setBusy(false)}
+ try{
+  setBusy(true);status("Отправляю…");
+  const selected=contextByAgent[agent]||[],context=selected.map(x=>x.text).join("\n\n");
+  if(context.length>12000)throw Error("Контекст длиннее 12 000 символов. Выбери меньше записей.");
+  const request={agent,text,mode:agents.length?"council":"direct",agents,context,history};
+  if(context)request.context_refs=selected.map(x=>x.id);
+  // One explicit click authorizes this exact consciously chosen model/context.
+  // Server still creates one-use snapshot and checks scope, tariff and revision.
+  const preview=await api("/api/chat/preview",request);
+  beginRun(preview,text,agent);
+ }catch(err){error(err)}finally{if(!activeRun)setBusy(false)}
 }
-$("composer").addEventListener("submit",evt=>{evt.preventDefault();if(busy||!chatReady())return;const text=$("message").value.trim();if(!text)return;saveDraft();const agent=currentAgent;if(agent==="empress"&&$("council").checked){const a=checkbox("Сэйра · анализ и проверка",true),b=checkbox("Мию · поиск идей",true),h=checkbox("Включить историю беседы императрицы",true);formDialog("Состав совета",[a.node,b.node,h.node,e("p","field-hint","Сёстры увидят только исходное поручение и явно выбранный контекст, затем императрица соберёт ответ.")],async()=>{if(!a.input.checked&&!b.input.checked)throw Error("Выбери хотя бы одну сестру");const picked=[];if(a.input.checked)picked.push("elder");if(b.input.checked)picked.push("younger");await prepare(text,agent,picked,h.input.checked)},"Посмотреть контекст")}else prepare(text,agent,[],true)});
+$("composer").addEventListener("submit",evt=>{
+ evt.preventDefault();if(busy||!chatReady())return;
+ const text=$("message").value.trim();if(!text)return;
+ saveDraft();const agent=currentAgent,agents=selectedSisters(),council=agent==="empress"&&$("council").checked;
+ if(council&&!agents.length){status("Выбери хотя бы одну сестру.",true);return}
+ prepare(text,agent,agents,council?$("chat-history").checked:true)
+});
+for(const id of ["council","council-elder","council-younger","chat-history"])$(id).addEventListener("change",syncComposer);
 $("message").addEventListener("input",saveDraft);$("message").addEventListener("keydown",evt=>{if(evt.key==="Enter"&&(evt.ctrlKey||evt.metaKey)&&!busy){evt.preventDefault();$("composer").requestSubmit()}});
-$("include-memory").addEventListener("change",()=>{if($("include-memory").checked)chooseContext();else contextByAgent[currentAgent]=[]});
+$("include-memory").addEventListener("change",()=>{if($("include-memory").checked)chooseContext();else{contextByAgent[currentAgent]=[];syncComposer()}});
 function addMemory(){
  const kind=select([["fact","Факт"],["preference","Предпочтение"],["archive","Архивная запись"]],"fact"),title=input("text","","Короткое название"),text=textarea();
  title.required=true;text.required=true;title.maxLength=180;text.maxLength=12000;
