@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aureiya — Императорский двор</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <a class="wordmark" href="/" aria-label="Аурэйя, императорский двор"><svg viewBox="0 0 42 42" aria-hidden="true"><path d="M21 3 39 21 21 39 3 21Z"/><path d="M11 27 21 11 31 27M15 22h12M21 3v3m0 30v3M3 21h3m30 0h3"/></svg><span>AUREIYA<small>ИМПЕРАТОРСКИЙ ДВОР</small></span></a>
+  <div class="header-meta"><span class="local-dot"></span><span>Личное пространство</span><button id="settings" class="icon-button" title="Настройки Cloud.ru" aria-label="Настройки Cloud.ru"><svg viewBox="0 0 24 24"><path d="m9 3-.8 2.4-2.5.4-2.2 3.8 1.6 2-.8 2.4 2.2 3.8 2.5-.4L11 21h4l.9-2.6 2.4-.4 2.2-3.8-1.6-2 .8-2.4-2.2-3.8-2.5.4L14 3Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+</header>
+<main class="workspace">
+  <aside class="court" aria-label="Императорский двор">
+    <div class="court-intro"><span class="eyebrow">01 / ДВОР</span><h1>Три личности.<br>Единая цель.</h1><p>Императрица и её сёстры. Собственный голос, память и опыт каждой.</p></div>
+    <div class="constellation" aria-label="Выбор личности">
+      <svg class="orbit" viewBox="0 0 360 295" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><defs><radialGradient id="halo"><stop stop-color="#b7894d" stop-opacity=".13"/><stop offset="1" stop-color="#b7894d" stop-opacity="0"/></radialGradient></defs><ellipse cx="180" cy="132" rx="174" ry="130" fill="url(#halo)"/><circle cx="180" cy="112" r="87"/><circle cx="180" cy="112" r="98" stroke-dasharray="2 7"/><path d="M180 190 85 235M180 190 275 235M85 235H275" class="connections"/><circle cx="85" cy="235" r="48"/><circle cx="275" cy="235" r="48"/><path d="M180 8v12M180 208v12M70 112h12m196 0h12"/></svg>
+      <button class="core core-empress selected" data-agent="empress"><span class="core-face"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="m8 16 9 8 7-14 7 14 9-8-4 18H12Z"/><path d="M12 38h24M24 7v4M8 12v4m32-4v4"/><circle cx="24" cy="24" r="2"/></svg></span><strong>Аурэйя</strong><small>Императрица</small></button>
+      <button class="core core-elder" data-agent="elder"><span class="core-face"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M32 9a17 17 0 1 0 7 29C24 39 17 21 32 9Z"/><path d="M35 11v9m-4-4h8"/></svg></span><strong>Сэйра</strong><small>Старшая сестра</small></button>
+      <button class="core core-younger" data-agent="younger"><span class="core-face"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 10 20 18 28 18 40 10 37 31 24 40 11 31Z"/><path d="m14 27 7 2m13-2-7 2m-6 6 3 2 3-2"/></svg></span><strong>Мию</strong><small>Младшая сестра</small></button>
+    </div>
+    <div class="court-footer"><div class="line"></div><span class="eyebrow">ЛИЧНОСТИ ДВОРА</span><div class="role-list">
+      <button class="role-row selected" data-agent="empress"><span class="role-mark gold">A</span><span><b>Аурэйя</b><small>Принимает решения</small></span><span class="arrow">›</span></button>
+      <button class="role-row" data-agent="elder"><span class="role-mark blue">S</span><span><b>Сэйра</b><small>Память · анализ · дела</small></span><span class="arrow">›</span></button>
+      <button class="role-row" data-agent="younger"><span class="role-mark rose">M</span><span><b>Мию</b><small>Источники · идеи · опыт</small></span><span class="arrow">›</span></button>
+    </div></div>
+  </aside>
+  <section class="studio">
+    <div class="studio-heading"><div class="profile"><div id="role-avatar" class="role-avatar">A</div><div><span id="role-caption" class="eyebrow">ИМПЕРАТРИЦА</span><h2 id="role-name">Аурэйя</h2><p id="role-desc">Гордая, проницательная, рассудительная.</p></div></div><div id="model-indicator" class="model-badge" title="Настройте модель Cloud.ru">Модель не выбрана</div></div>
+    <nav class="tabs" aria-label="Рабочее пространство"><button data-tab="chat" class="active">Беседа</button><button data-tab="memory">Память</button><button data-tab="tools">Поручения</button><button data-tab="growth">Развитие</button></nav>
+    <div id="status" role="status" aria-live="polite"></div>
+    <section id="chat-panel" class="tab-panel chat-panel"><div id="messages" class="messages"></div>
+      <form id="composer" class="composer"><label for="message" class="sr-only">Сообщение</label><textarea id="message" placeholder="Напиши своё поручение или просто поговори…" rows="3" maxlength="12000" required></textarea><div class="composer-footer"><div class="context-actions"><label id="council-field" class="check"><input type="checkbox" id="council"> Совет сестёр</label><label class="check"><input type="checkbox" id="include-memory"> Выбрать память</label></div><button class="primary" type="submit" id="send">Подготовить <span aria-hidden="true">↑</span></button></div></form>
+      <p class="privacy-note">Сообщение отправляется модели только после просмотра точного контекста.</p>
+    </section>
+    <section id="memory-panel" class="tab-panel" hidden></section>
+    <section id="tools-panel" class="tab-panel tools-panel" hidden></section>
+    <section id="growth-panel" class="tab-panel" hidden></section>
+  </section>
+</main>
+<footer class="page-footer"><span>AUREIYA <span class="separator">/</span> Локальное ядро</span><span id="footer-status">Загрузка…</span></footer>
+<dialog id="modal"><div class="dialog-body"><div class="dialog-header"><h3 id="modal-title"></h3><button class="icon-button close" id="modal-close" aria-label="Закрыть">×</button></div><div id="modal-content"></div></div></dialog>
+<noscript>Для работы Aureiya необходим JavaScript.</noscript>
+</body></html>

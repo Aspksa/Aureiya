@@ -1,0 +1,112 @@
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+from server import create_server
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.server = create_server(Path(self.temp.name) / "db.sqlite3",
+                                    provider=lambda key, model, msgs: "Проверенный ответ")
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.token = self.get("/api/session")["data"]["csrf"]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.temp.cleanup()
+
+    def get(self, path, headers=None):
+        with urlopen(Request(self.url + path, headers=headers or {}), timeout=5) as res:
+            return json.load(res)
+
+    def post(self, path, data, token=None):
+        req = Request(self.url+path, data=json.dumps(data).encode(), headers={
+            "Content-Type": "application/json",
+            "X-CSRF-Token": self.token if token is None else token})
+        with urlopen(req, timeout=5) as res:
+            return json.load(res)
+
+    def test_state_and_memory_isolation(self):
+        state = self.get("/api/state?agent=elder")["data"]
+        self.assertEqual(state["agent"], "elder")
+        self.assertEqual(set(state["roles"]), {"empress","elder","younger"})
+        self.post("/api/memory/add", {"agent":"elder","kind":"fact","title":"Секрет","text":"локальный факт"})
+        self.assertTrue(self.get("/api/state?agent=elder")["data"]["memory"]["records"])
+        self.assertFalse(self.get("/api/state?agent=younger")["data"]["memory"]["records"])
+
+    def test_host_csrf_and_static(self):
+        with self.assertRaises(HTTPError) as err:
+            self.get("/api/session", {"Host":"example.com"})
+        self.assertEqual(err.exception.code, 403)
+        with self.assertRaises(HTTPError) as err:
+            self.post("/api/memory/add", {"agent":"elder"}, token="bad")
+        self.assertEqual(err.exception.code, 403)
+        with self.assertRaises(HTTPError) as err:
+            self.get("/server.py")
+        self.assertEqual(err.exception.code, 404)
+        with urlopen(self.url+"/", timeout=5) as res:
+            self.assertIn("frame-ancestors 'none'", res.headers["Content-Security-Policy"])
+            self.assertIn(b"Aureiya", res.read())
+
+    def test_real_http_chat_mock_provider(self):
+        self.post("/api/chat/configure", {"key":"test-only", "model":"mock/free"})
+        p=self.post("/api/chat/preview", {"agent":"elder","text":"Проверка","mode":"direct","history":False})["data"]
+        result=self.post("/api/chat/send", {"agent":"elder","request_id":p["request_id"]})["data"]
+        self.assertEqual(result["status"],"complete")
+        self.assertEqual(result["answer"],"Проверенный ответ")
+        again=self.post("/api/chat/send", {"agent":"elder","request_id":p["request_id"]})["data"]
+        self.assertEqual(again["answer"],result["answer"])
+        state=self.get("/api/state?agent=elder")["data"]
+        self.assertTrue(state["memory"]["records"])
+        self.assertNotIn("test-only",json.dumps(state,ensure_ascii=False))
+        self.assertFalse(self.get("/api/state?agent=younger")["data"]["conversation"]["messages"])
+
+    def test_council_evidence_and_scoped_exchange(self):
+        self.post("/api/chat/configure", {"key":"test-only", "model":"mock/free"})
+        preview=self.post("/api/chat/preview",{"agent":"empress","text":"Сверьте план","mode":"council","agents":["elder","younger"]})["data"]
+        self.assertEqual(preview["call_count"],3)
+        result=self.post("/api/chat/send",{"agent":"empress","request_id":preview["request_id"]})["data"]
+        self.assertEqual(result["status"],"complete")
+        self.assertEqual([r["agent"] for r in result["reports"]],["elder","younger"])
+        elder=self.get("/api/state?agent=elder")["data"]
+        younger=self.get("/api/state?agent=younger")["data"]
+        self.assertFalse(elder["conversation"]["messages"])
+        self.assertEqual(len(elder["memory"]["records"]),1)
+        self.assertEqual(len(younger["memory"]["records"]),1)
+        evidence=elder["memory"]["records"][0]
+        lesson=self.post("/api/memory/review",{"agent":"elder","source_id":evidence["id"],"method":"Проверять исходные условия","outcome":"helped","rating":5})["data"]
+        self.post("/api/memory/share",{"agent":"elder","id":lesson["id"],"recipients":["younger"]})
+        shared=self.get("/api/state?agent=younger")["data"]["memory"]["shared"]
+        self.assertEqual(shared[0]["method"],"Проверять исходные условия")
+        self.assertNotIn("source_id", shared[0])
+        self.assertFalse(self.get("/api/state?agent=empress")["data"]["memory"]["shared"])
+        self.post("/api/memory/revoke",{"agent":"elder","kind":"share","id":lesson["id"]})
+        self.assertFalse(self.get("/api/state?agent=younger")["data"]["memory"]["shared"])
+
+    def test_revoked_context_blocks_send(self):
+        self.post("/api/chat/configure", {"key":"test-only", "model":"mock/free"})
+        rec=self.post("/api/memory/add",{"agent":"elder","kind":"fact","title":"Факт","text":"Старый текст"})["data"]
+        refs=["r:"+rec["id"]]
+        with self.assertRaises(HTTPError) as err:
+            self.post("/api/chat/preview",{"agent":"younger","text":"Вопрос","context":"Факт: Старый текст","context_refs":refs})
+        self.assertEqual(err.exception.code,400)
+        p=self.post("/api/chat/preview",{"agent":"elder","text":"Вопрос","context":"Факт: Старый текст","context_refs":refs})["data"]
+        self.post("/api/memory/revoke",{"agent":"elder","kind":"record","id":rec["id"]})
+        with self.assertRaises(HTTPError) as err:
+            self.post("/api/chat/send",{"agent":"elder","request_id":p["request_id"]})
+        self.assertEqual(err.exception.code,400)
+        self.assertFalse(self.get("/api/state?agent=elder")["data"]["conversation"]["requests"])
+
+
+if __name__ == "__main__":
+    unittest.main()
