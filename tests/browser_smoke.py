@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from playwright.sync_api import sync_playwright, expect
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -10,8 +11,11 @@ from server import create_server
 
 def main():
     calls=[];models=[];catalog_fail=[False]
-    def mock(key,model,messages):
+    def mock(key,model,messages,on_text):
         calls.append(messages);models.append(model)
+        on_text("Проверка:")
+        time.sleep(2.6 if len(calls)==6 else 1.2 if len(calls)==1 else .25)
+        on_text(" ответ от выбранной личности.")
         return "Проверка: ответ от выбранной личности."
     with tempfile.TemporaryDirectory() as tmp:
         def catalog(key):
@@ -21,7 +25,7 @@ def main():
                 {"id":"demo/paid","metadata":{"type":"LLM","prompt_tokens_cost":1,"generated_tokens_cost":2,"is_billable":True}},
                 {"id":"demo/embedding","metadata":{"type":"Embedding","prompt_tokens_cost":0,"generated_tokens_cost":0,"is_billable":False}},
             ]}
-        server=create_server(Path(tmp)/"demo.sqlite3",provider=mock,catalog_provider=catalog)
+        server=create_server(Path(tmp)/"demo.sqlite3",stream_provider=mock,catalog_provider=catalog)
         thread=threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -38,20 +42,22 @@ def main():
                 expect(page.locator("#role-name")).to_have_text("Аурэйя")
                 if os.environ.get("AUREIYA_SCREENSHOT"):page.screenshot(path=os.environ["AUREIYA_SCREENSHOT"])
                 page.locator("#settings").click()
-                expect(page.locator(".catalog-list option[value='demo/free']")).to_have_count(1)
-                expect(page.locator(".catalog-list option[value='demo/paid']")).to_have_count(0)
-                page.get_by_text("Только бесплатные и Preview по тарифу",exact=True).click()
-                expect(page.locator(".catalog-list option[value='demo/paid']")).to_have_count(1)
-                expect(page.locator(".catalog-list option[value='demo/embedding']")).to_be_disabled()
-                page.locator(".catalog-list").select_option("demo/paid")
+                expect(page.locator("[data-model-id='demo/free']")).to_have_count(1)
+                expect(page.locator("[data-model-id='demo/paid']")).to_have_count(1)
+                expect(page.locator("#modal")).to_contain_text("API вернул: 3")
+                page.locator("[data-catalog-filter='free']").click()
+                expect(page.locator("[data-model-id='demo/paid']")).to_have_count(0)
+                page.locator("[data-catalog-filter='all']").click()
+                expect(page.locator("[data-model-id='demo/paid']")).to_have_count(1)
+                expect(page.locator("[data-model-id='demo/embedding']")).to_be_disabled()
+                page.locator("[data-model-id='demo/paid']").click()
                 page.locator("#modal button[type=submit]").click()
                 expect(page.locator("#modal")).to_be_visible()
                 expect(page.locator("#modal")).to_contain_text("явно разреши")
-                page.get_by_text("Только бесплатные и Preview по тарифу",exact=True).click()
-                page.locator(".catalog-list").select_option("demo/free")
+                page.locator("[data-model-id='demo/free']").click()
                 page.locator("#modal input[type=password]").fill("synthetic-key")
                 page.get_by_role("button",name="Загрузить модели",exact=True).click()
-                expect(page.locator(".catalog-list option[value='demo/free']")).to_have_count(1)
+                expect(page.locator("[data-model-id='demo/free']")).to_have_count(1)
                 expect(page.locator("#modal input[type=password]")).to_have_value("")
                 page.locator("#modal button[type=submit]").click()
                 expect(page.locator("#model-indicator")).to_have_text("demo/free · Бесплатно")
@@ -63,10 +69,16 @@ def main():
                 expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
                 assert not calls
                 page.get_by_role("button",name="Подтвердить",exact=True).click()
+                expect(page.locator(".live-content")).to_have_text("Проверка:")
+                expect(page.locator(".tabs button[data-tab='memory']")).to_be_enabled()
+                page.locator("[data-tab=memory]").click()
+                page.locator("[data-tab=chat]").click()
+                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
                 expect(page.locator("#messages")).to_contain_text("Проверка: ответ от выбранной личности.")
                 assert len(calls)==1
                 page.locator("[data-tab=memory]").click()
                 expect(page.locator("#memory-panel")).to_contain_text("Проверь документ")
+                page.locator(".memory-row").filter(has_text="Проверь документ").click()
                 page.get_by_role("button",name="Извлечь урок",exact=True).click()
                 page.locator("#modal textarea").fill("Сверять исходные данные")
                 page.locator("#modal button[type=submit]").click()
@@ -113,8 +125,8 @@ def main():
                 catalog_fail[0]=True
                 page.locator("#settings").click()
                 expect(page.locator("#modal")).to_contain_text("Preview по тарифу: 1")
-                page.locator(".catalog-list").select_option("GigaChat/GigaChat-4-708B-A41")
-                expect(page.locator("#modal")).to_contain_text("Текущий доступ и цена по API не подтверждены")
+                page.locator("[data-model-id='GigaChat/GigaChat-4-708B-A41']").click()
+                expect(page.locator("#modal")).to_contain_text("Текущие цена и доступ по ключу не подтверждены")
                 page.locator("#modal button[type=submit]").click()
                 expect(page.locator("#modal")).to_contain_text("Подтверди актуальный тариф 0 ₽")
                 page.get_by_text("Проверил в Cloud.ru: входные и выходные токены GigaChat Preview стоят 0 ₽",exact=True).click()
@@ -129,6 +141,15 @@ def main():
                 page.get_by_role("button",name="Подтвердить",exact=True).click()
                 expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
                 assert len(calls)==5 and models[-1]=="GigaChat/GigaChat-4-708B-A41"
+                page.locator("#message").fill("Проверь восстановление потока")
+                page.locator("#send").click()
+                expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
+                page.get_by_role("button",name="Подтвердить",exact=True).click()
+                expect(page.locator(".live-content")).to_have_text("Проверка:")
+                page.reload()
+                expect(page.locator("#messages")).to_contain_text("Проверь восстановление потока")
+                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
+                assert len(calls)==6
                 assert not errors,errors
                 browser.close()
         finally:

@@ -121,6 +121,31 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(p["price"],"free")
         self.assertTrue(p["free_only"])
 
+    def test_chat_view_does_not_transfer_full_memory(self):
+        record=self.post("/api/memory/add",{"agent":"elder","kind":"archive","title":"Большая запись","text":"НЕ_ПЕРЕДАВАТЬ_ВСЁ"*500})["data"]
+        chat=self.get("/api/state?agent=elder&view=chat")["data"]
+        self.assertNotIn("records",chat["memory"])
+        self.assertNotIn("НЕ_ПЕРЕДАВАТЬ_ВСЁ",json.dumps(chat,ensure_ascii=False))
+        self.assertEqual(chat["memory"]["counts"]["archive"],1)
+        page=self.post("/api/memory/browse",{"agent":"elder","category":"all","limit":15})["data"]
+        self.assertEqual(page["total"],1)
+        self.assertLessEqual(len(page["items"][0]["excerpt"]),280)
+        full=self.post("/api/memory/detail",{"agent":"elder","type":"record","id":record["id"]})["data"]
+        self.assertEqual(full["text"],"НЕ_ПЕРЕДАВАТЬ_ВСЁ"*500)
+        with self.assertRaises(HTTPError):
+            self.post("/api/memory/detail",{"agent":"younger","type":"record","id":record["id"]})
+
+    def test_catalog_cache_diagnostics_and_exact_space_id(self):
+        cached=self.post("/api/chat/catalog/state",{})["data"]
+        self.assertGreater(cached["public_count"],90)
+        self.assertFalse(cached["fresh"])
+        c=self.post("/api/chat/catalog",{})["data"]
+        self.assertEqual(c["diagnostics"]["returned_count"],1)
+        self.assertEqual(c["diagnostics"]["unique_count"],1)
+        model="deepseek-ai/DeepSeek-V4.1-Flash Latest"
+        self.post("/api/chat/configure",{"model":model,"free_only":False})
+        self.assertEqual(self.get("/api/state?agent=elder&view=chat")["data"]["conversation"]["model"],model)
+
 
 if __name__ == "__main__":
     unittest.main()

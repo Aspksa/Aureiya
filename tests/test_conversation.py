@@ -191,15 +191,19 @@ class ConversationTests(unittest.TestCase):
         import json
         from unittest.mock import MagicMock
         opener=MagicMock()
-        opener.open.return_value.__enter__.return_value.read.return_value=json.dumps(
-            {"choices":[{"message":{"content":"Проверено"}}]}
-        ).encode()
+        response=opener.open.return_value.__enter__.return_value
+        response.headers.get_content_type.return_value="text/event-stream"
+        response.read1.side_effect=[
+            ("data: "+json.dumps({"choices":[{"delta":{"content":"Проверено"},"finish_reason":"stop"}]})+"\n\ndata: [DONE]\n\n").encode()
+        ]
         with patch("conversation.urllib.request.build_opener",return_value=opener):
             self.assertEqual(cloud_provider("testkey","test",[{"role":"user","content":"x"}]),"Проверено")
         request=opener.open.call_args.args[0]
         self.assertEqual(request.full_url,CLOUD_ENDPOINT)
         self.assertEqual(request.get_header("Authorization"),"Bearer testkey")
         self.assertEqual(json.loads(request.data)["model"],"test")
+        self.assertTrue(json.loads(request.data)["stream"])
+        self.assertEqual(request.get_header("Accept"),"text/event-stream")
         self.assertEqual(opener.open.call_count,1)
 
 

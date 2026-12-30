@@ -7,7 +7,7 @@ const roleDefaults={
 };
 let currentAgent="empress", currentTab="chat", data=null,csrf="",loadVersion=0,busy=false;
 const drafts={}, contextByAgent={}, councilByAgent={};
-let modalVersion=0;
+let modalVersion=0,activeRun=null;
 const e=(tag,cls="",content)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(content!==undefined)x.textContent=String(content);return x};
 const button=(text,handler,cls="secondary")=>{const b=e("button",cls,text);b.type="button";b.addEventListener("click",handler);return b};
 const append=(p,...children)=>{for(const child of children){if(child!=null)p.append(child)}return p};
@@ -31,7 +31,9 @@ async function api(path,body){
 }
 function status(text="",error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function error(err){status(err?.message||String(err),true)}
-function setBusy(next){busy=next;$("send").disabled=next;$("message").readOnly=next;for(const c of document.querySelectorAll("[data-agent]"))c.disabled=next;for(const c of document.querySelectorAll(".tabs button"))c.disabled=next;$("settings").disabled=next;document.querySelector(".core[data-agent='"+currentAgent+"']").classList.toggle("working",next)}
+function setBusy(next){busy=next;$("send").disabled=next;$("settings").disabled=next;
+ for(const c of document.querySelectorAll(".core"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));
+}
 function header(){
  const r=role(currentAgent);$("role-avatar").textContent=r.letter;$("role-avatar").className="role-avatar "+currentAgent;$("role-name").textContent=r.name;$("role-caption").textContent=String(r.title||"").toUpperCase();$("role-desc").textContent=r.description;
  const c=state();$("model-indicator").textContent=c.configured?c.model+(c.price==="free"?" · Бесплатно":c.price==="public_preview"?" · Preview":""):(c.model?"Нужен API-ключ":"Модель не выбрана");$("model-indicator").classList.toggle("free-model",c.price==="free");$("model-indicator").title=c.model||"Настройте модель Cloud.ru";
@@ -42,13 +44,14 @@ function header(){
 }
 async function refresh(render=true){
  const version=++loadVersion,agent=currentAgent;
- const incoming=await api("/api/state?agent="+encodeURIComponent(agent));
+ const view=currentTab;
+ const incoming=await api("/api/state?agent="+encodeURIComponent(agent)+"&view="+encodeURIComponent(view));
  if(version!==loadVersion||agent!==currentAgent)return;
- data=incoming;pruneContext();header();if(render)renderPanel();
+ data=incoming;header();if(render)renderPanel();if(view==="chat")resumePending();
 }
 function renderPanel(){if(currentTab==="chat")renderChat();if(currentTab==="memory")renderMemory();if(currentTab==="tools")renderTools();if(currentTab==="growth")renderGrowth()}
-function showTab(tab){currentTab=tab;for(const b of document.querySelectorAll(".tabs button")){const active=b.dataset.tab===tab;b.classList.toggle("active",active);b.setAttribute("aria-selected",String(active))}for(const name of ["chat","memory","tools","growth"])$(name+"-panel").hidden=name!==tab;renderPanel()}
-async function selectAgent(agent){if(agent===currentAgent||busy)return;saveDraft();councilByAgent[currentAgent]=$("council").checked;currentAgent=agent;data=null;status();$("message").value=drafts[agent]??readDraft(agent);$("council").checked=!!councilByAgent[agent];header();showTab("chat");try{await refresh()}catch(err){error(err)}}
+function showTab(tab,load=true){currentTab=tab;for(const b of document.querySelectorAll(".tabs button")){const active=b.dataset.tab===tab;b.classList.toggle("active",active);b.setAttribute("aria-selected",String(active))}for(const name of ["chat","memory","tools","growth"])$(name+"-panel").hidden=name!==tab;if(load){if(tab!=="chat")$(tab+"-panel").replaceChildren(empty("Открываю раздел…"));else if(data?.view!=="chat")renderChat();refresh().catch(error)}else renderPanel()}
+async function selectAgent(agent){if(agent===currentAgent)return;saveDraft();councilByAgent[currentAgent]=$("council").checked;currentAgent=agent;data=null;for(const tab of ["memory","tools","growth"])$(tab+"-panel").replaceChildren();status();$("message").value=drafts[agent]??readDraft(agent);$("council").checked=!!councilByAgent[agent];header();showTab("chat",false);try{await refresh()}catch(err){error(err)}}
 function empty(text){return e("div","empty",text)}
 function tag(text,cls=""){return e("span","tag "+cls,text)}
 function panelHeading(title,description,action){const div=e("div","panel-heading"),copy=append(e("div"),e("h3","",title),e("p","",description));return append(div,copy,action)}
@@ -57,12 +60,13 @@ function reportCard(report){const c=e("div","report-card");return append(c,e("di
 function renderChat(){
  const host=$("messages"),atEnd=host.scrollHeight-host.scrollTop-host.clientHeight<50;host.replaceChildren();
  const messages=rows(state().messages);
- if(!messages.length){const welcome=e("div","welcome");append(welcome,e("div","welcome-mark","✧"),e("h3","","Добро пожаловать"),e("p","",role(currentAgent).greeting));host.append(welcome)}
+ if(!messages.length&&!(activeRun&&activeRun.agent===currentAgent)){const welcome=e("div","welcome");append(welcome,e("div","welcome-mark","✧"),e("h3","","Добро пожаловать"),e("p","",role(currentAgent).greeting));host.append(welcome)}
  const requests=new Map(rows(state().requests).map(x=>[x.request_id,x]));
  for(const m of messages){const user=m.role==="user",node=e("article","message "+(user?"user":"assistant"));append(node,e("div","msg-label",user?"Хозяин":role(currentAgent).name),e("div","message-text",m.content||""),m.created_at?e("time","",formatDate(m.created_at)):null);if(!user){const q=requests.get(m.request_id);if(q&&rows(q.reports).length){const details=e("details","preview-block");details.append(e("summary","","Доклады сестёр · "+q.reports.length));for(const rep of q.reports)details.append(reportCard(rep));node.append(details)}}host.append(node)}
  for(const q of rows(state().requests).filter(x=>["unknown","failed","cancelled","partial"].includes(x.status))){
-  const item=e("article","card");append(item,e("div","meta","Поручение · "+q.status),e("p","",q.error||"Результат не подтверждён. Повторный вызов не выполняется автоматически."));for(const rep of rows(q.reports))item.append(reportCard(rep));host.append(item)
+  const item=e("article","card");append(item,e("div","meta","Поручение · "+q.status),e("p","",q.error||"Результат не подтверждён. Повторный вызов не выполняется автоматически."));for(const rep of rows(q.reports))item.append(reportCard(rep));if(q.partial_text)item.append(e("div","meta","Незавершённый фрагмент (не принят как ответ)"),e("div","message-text",q.partial_text));host.append(item)
  }
+ updateLiveChat();
  if(atEnd||messages.length<=2)host.scrollTop=host.scrollHeight;
 }
 function modal(title){modalVersion++;$("modal-title").textContent=title;$("modal-content").replaceChildren();if(!$("modal").open)$("modal").showModal();return $("modal-content")}
@@ -79,64 +83,110 @@ function formDialog(title,fields,onSubmit,caption="Сохранить"){
  host.append(form);return form
 }
 async function mutate(path,payload,message){const agent=currentAgent,result=await api(path,{agent,...payload});if(agent===currentAgent){await refresh();if(message)status(message)}return result}
-function configure(){
- const model=input("text",state().model||"","Точный ID модели Cloud.ru"),key=input("password","","API-ключ"),clear=checkbox("Удалить сохранённый в памяти ключ");
- key.autocomplete="off"; model.required=true; model.maxLength=200;
- const free=checkbox("Только бесплатные и Preview по тарифу",true),manual=checkbox("Разрешаю выбор платной или непроверенной модели",false),previewConsent=checkbox("Проверил в Cloud.ru: входные и выходные токены GigaChat Preview стоят 0 ₽",!!state().preview_confirmed);
- const search=input("search","","Поиск по названию или ID"),list=e("select","catalog-list"),catalogStatus=e("p","field-hint","Каталог ещё не загружен."),details=e("p","fine"),stats=e("div","catalog-stats");
- const refreshButton=button("Загрузить модели",()=>load(true),"secondary");
- let result=null,loading=false;
- const pricing=append(e("a","","Тарифы Cloud.ru"));pricing.href="https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models";pricing.target="_blank";pricing.rel="noopener noreferrer";
- const catalog=append(e("div","catalog-box"),append(e("div","panel-heading"),e("h4","","Модели Cloud.ru"),refreshButton),catalogStatus,stats,free.node,search,list,details,pricing);
- const rowFor=()=>rows(result?.models).find(x=>x.id===model.value.trim()&&(result?.fresh||x.price==="public_preview"))||null;
- const paintDetails=()=>{const r=rowFor();details.textContent=r?(r.price==="free"?"Бесплатно: обе ставки API равны 0.":r.price==="public_preview"?"Бесплатный Preview по публичному тарифу Cloud.ru на "+r.tariff_checked_date+". Текущий доступ и цена по API не подтверждены.":r.price==="paid"?"В каталоге указана ненулевая стоимость.":"Цена не подтверждена однозначно.")+(r.context_length?" Контекст: "+r.context_length.toLocaleString("ru-RU"):""):"Вручную введённый ID не подтверждён свежим каталогом.";const isFree=Boolean(r?.price==="free"&&r.chat),isPreview=Boolean(r?.price==="public_preview");list.classList.toggle("free-model",isFree);details.classList.toggle("free-text",isFree);manual.node.hidden=isFree||isPreview;previewConsent.node.hidden=!isPreview;if(manual.node.hidden)manual.input.checked=false};
- function render(){
-  const all=rows(result?.models),q=search.value.toLowerCase().trim(),filtered=all.filter(x=>(!free.input.checked||(x.chat&&(x.price==="free"||x.price==="public_preview")))&&(!q||(x.id+" "+x.name).toLowerCase().includes(q)));
-  list.replaceChildren();const neutral=e("option","","Выбрать модель…");neutral.value="";list.append(neutral);
-  for(const [label,pred] of [["Бесплатные по API",x=>x.chat&&x.price==="free"],["Бесплатный Preview по публичному тарифу",x=>x.chat&&x.price==="public_preview"],["Платные",x=>x.chat&&x.price==="paid"],["Цена не подтверждена",x=>x.chat&&!["free","paid","public_preview"].includes(x.price)],["Не для чата / маршрутизаторы",x=>!x.chat]]){
-   const group=e("optgroup");group.label=label;for(const m of filtered.filter(pred)){const o=e("option","",m.id+(m.price==="free"?" · 0 ₽":m.price==="public_preview"?" · Preview, тариф 0 ₽":""));o.value=m.id;o.disabled=!m.chat;group.append(o)}if(group.children.length)list.append(group);
-  }
-  list.value=filtered.some(x=>x.id===model.value.trim()&&x.chat)?model.value.trim():"";
-  list.disabled=!filtered.length;stats.replaceChildren();append(stats,tag("Всего: "+all.length),tag("Бесплатных по API: "+(result?.fresh?result.free_count??0:0),result?.fresh&&result.free_count?"free-tag":""),result?.preview_count?tag("Preview по тарифу: "+result.preview_count):null);
-  catalogStatus.textContent=(result?.error?"Не удалось обновить API. "+result.error:result?.fresh?"Обновлено: "+formatDate(result.checked_at):"Нет актуальных данных API.")+(result?.preview_count?" GigaChat Preview можно выбрать по публичным тарифам.":result?.preview_conflict?" API сообщил платную или противоречивую цену GigaChat: Free First заблокирован.":result?.fresh&&!result.free_count?" Подтверждённых бесплатных чат-моделей нет.":"");
-  paintDetails();
- }
- async function load(saveKey=false){
-  if(loading)return;loading=true;refreshButton.disabled=true;catalogStatus.textContent="Загружаю список моделей…";
-  try{
-   if(saveKey&&(key.value||clear.input.checked)){await api("/api/chat/configure",{key:clear.input.checked?"":key.value});key.value="";clear.input.checked=false;}
-   result=await api("/api/chat/catalog",{});
-   if(result.loading){catalogStatus.textContent="Каталог уже обновляется. Повтори загрузку через несколько секунд.";return}
-   render();return true;
-  }catch(err){result=null;render();catalogStatus.textContent=err.message;return false}finally{loading=false;refreshButton.disabled=false}
- }
- list.addEventListener("change",()=>{if(list.value){model.value=list.value;manual.input.checked=false;previewConsent.input.checked=false;paintDetails()}});model.addEventListener("input",()=>{manual.input.checked=false;previewConsent.input.checked=false;paintDetails()});search.addEventListener("input",render);free.input.addEventListener("change",render);
- formDialog("Настройки модели",[field("API-ключ",key,"Ключ находится только в памяти сервера. Пустое поле сохраняет текущий ключ."),clear.node,catalog,field("Выбранная модель",model,"Можно ввести точный ID вручную, если каталог недоступен."),manual.node,previewConsent.node,e("p","field-hint","Загрузка каталога не вызывает генерацию. Бесплатность по API основана на двух явных нулевых ставках. Preview по публичному тарифу требует твоего подтверждения. Тарифы и лимиты могут изменяться.")],async()=>{
-  if(loading)throw Error("Дождись загрузки каталога");
-  const changed=Boolean(key.value||clear.input.checked);
-  if(changed&&!(await load(true)))throw Error("Не удалось обновить ключ или каталог.");
-  const r=rowFor(),isFree=r?.price==="free"&&r.chat,isPreview=r?.price==="public_preview";
-  if(r&&!r.chat)throw Error("Эта модель не подходит для чата.");
-  if(isPreview&&!previewConsent.input.checked)throw Error("Подтверди актуальный тариф 0 ₽ для GigaChat Preview.");
-  if(!isFree&&!isPreview&&!manual.input.checked)throw Error("Выбери бесплатную модель или явно разреши неподтверждённую стоимость.");
-  await api("/api/chat/configure",{model:model.value.trim(),free_only:Boolean(isFree||isPreview),...(isPreview?{preview_confirm:true}:{})});
-  key.value="";await refresh();status(isFree||isPreview?"Модель выбрана. Free First включён.":"Настройки сохранены. Модель не вызывалась.");
- },"Сохранить");
- paintDetails();
- // Catalog is public and read-only; it is loaded automatically when settings open.
- load(false);
-}
+function configure(){return configureCatalogStudio()}
 function lessonContext(l){return "Урок ("+(l.outcome==="helped"?"Помогло":"Не помогло")+", оценка "+l.rating+"/5): "+l.method}
-function pruneContext(){const available=new Map(contextItems().map(x=>[x.id,x.text]));contextByAgent[currentAgent]=(contextByAgent[currentAgent]||[]).filter(x=>available.get(x.id)===x.text)}
-function contextItems(){const out=[];for(const r of rows(mem().records).filter(x=>x.active!==false)){out.push({id:"r:"+r.id,text:(r.title||labelKind[r.kind]||"Запись")+": "+(r.text||"")})}for(const l of [...rows(mem().lessons),...rows(mem().shared)].filter(x=>x.active!==false)){out.push({id:"l:"+l.id,text:lessonContext(l)})}return out}
-async function chooseContext(){const agent=currentAgent,host=modal("Контекст беседы"),version=modalVersion,items=contextItems(),chosen=new Set((contextByAgent[currentAgent]||[]).map(x=>x.id)),checks=[];host.append(e("p","field-hint","Выбери только те записи, которые разрешаешь передать модели. Остальной архив останется на компьютере."));
- const q=$("message").value.trim().slice(0,500);if(q){try{const ranked=await api("/api/memory/search",{agent,query:q});if(version!==modalVersion||agent!==currentAgent)return;const rank=new Map(rows(ranked.matches).map((x,i)=>[(x.type==="lesson"?"l:":"r:")+x.id,i]));items.sort((a,b)=>(rank.get(a.id)??10000)-(rank.get(b.id)??10000));if(rank.size)host.append(e("p","fine","Сначала показаны совпадения с текущим сообщением."))}catch{}}
- const list=e("div");for(const item of items){const row=checkbox(item.text,chosen.has(item.id));row.node.className="card check";row.node.style.display="flex";row.node.style.alignItems="flex-start";row.node.style.overflowWrap="anywhere";row.node.querySelector("span").style.whiteSpace="pre-wrap";checks.push({item,input:row.input});list.append(row.node)}if(!items.length)list.append(empty("Сначала сохрани факты или уроки во вкладке «Память»."));host.append(list,append(e("div","form-actions"),button("Отмена",()=>{closeModal();header()}),button("Применить",()=>{const selected=checks.filter(x=>x.input.checked).map(x=>x.item);if(selected.map(x=>x.text).join("\n\n").length>12000){host.append(e("p","field-hint","Контекст длиннее 12 000 символов. Выбери меньше записей."));return}contextByAgent[currentAgent]=selected;header();closeModal()},"primary"))); }
+function contextItem(item){
+ return item.type==="lesson"?{id:"l:"+item.id,text:lessonContext(item)}:{id:"r:"+item.id,text:item.title+": "+item.text}
+}
+async function chooseContext(){
+ const agent=currentAgent,host=modal("Контекст беседы"),version=modalVersion;
+ const selected=new Map((contextByAgent[agent]||[]).map(x=>[x.id,x])),search=input("search",$("message").value.trim().slice(0,500),"Поиск по памяти");
+ const list=e("div","context-list"),count=e("p","fine"),nav=e("div","inline"),searchButton=button("Найти",()=>load(0)),allButton=button("Вся память",()=>{search.value="";load(0)});
+ let pageVersion=0,offset=0;
+ const updateCount=()=>count.textContent="Выбрано: "+selected.size;
+ const live=()=>version===modalVersion&&agent===currentAgent;
+ async function load(next=0){
+  const n=++pageVersion;list.replaceChildren(e("p","fine","Поиск в локальной памяти…"));nav.replaceChildren();
+  try{
+   const r=await api("/api/memory/browse",{agent,category:"all",query:search.value.trim().slice(0,500),offset:next,limit:20});
+   if(!live()||n!==pageVersion)return;offset=next;list.replaceChildren();
+   for(const item of rows(r.items)){
+    const id=(item.type==="lesson"?"l:":"r:")+item.id;
+    const c=checkbox((item.title||"Урок")+" · "+(item.excerpt||""),selected.has(id));c.node.className="card check";c.node.style.display="flex";c.node.style.alignItems="flex-start";c.node.style.overflowWrap="anywhere";
+    c.input.addEventListener("change",()=>{if(c.input.checked){if(selected.size>=40){c.input.checked=false;status("Можно выбрать до 40 источников.",true);return}selected.set(id,selected.get(id)||{id})}else selected.delete(id);updateCount()});list.append(c.node)
+   }
+   if(!rows(r.items).length)list.append(empty("Совпадений нет. Нажми «Вся память», чтобы увидеть другие записи."));
+   const prev=button("‹ Назад",()=>load(Math.max(0,offset-20))),nextBtn=button("Далее ›",()=>load(offset+20));prev.disabled=offset===0;nextBtn.disabled=!r.has_more;nav.append(prev,e("span","fine",r.total?String(offset+1)+"–"+Math.min(offset+20,r.total)+" из "+r.total:"0"),nextBtn);
+   updateCount();
+  }catch(err){if(live())list.replaceChildren(e("p","field-hint",err.message))}
+ }
+ search.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();load(0)}});
+ const apply=button("Применить",async()=>{apply.disabled=true;try{
+  const fresh=[];for(const id of selected.keys()){const item=await api("/api/memory/detail",{agent,type:id.startsWith("l:")?"lesson":"record",id:id.slice(2)});fresh.push(contextItem(item))}
+  if(!live())return;if(fresh.map(x=>x.text).join("\n\n").length>12000)throw Error("Контекст больше 12 000 символов. Выбери меньше записей.");
+  contextByAgent[agent]=fresh;header();closeModal();
+ }catch(err){if(live())host.append(e("p","field-hint",err.message))}finally{apply.disabled=false}},"primary");
+ append(host,e("p","field-hint","Выбери записи из личной памяти. Модель увидит только выбранные источники после подтверждения."),append(e("div","search-row"),search,searchButton,allButton),count,list,nav,append(e("div","form-actions"),button("Отмена",()=>{closeModal();header()}),button("Очистить",()=>{selected.clear();load(offset);updateCount()}),apply));
+ updateCount();await load(0);
+}
 function formatCalls(preview,host){for(const [i,call] of rows(preview.calls).entries()){const block=e("details","preview-block");block.open=true;block.append(e("summary","",String(i+1)+". "+role(call.agent).name));for(const m of rows(call.messages)){block.append(e("div","meta",m.role),e("pre","",typeof m.content==="string"?m.content:JSON.stringify(m,null,2)))}host.append(block)}}
-function sendPreview(preview,original,agent){const host=modal("Подтверждение отправки");append(host,e("p","",preview.model+" · "+preview.call_count+" вызов(а)"),e("p","field-hint",(preview.price==="free"?"По свежему каталогу API обе цены нулевые. Free First: "+(preview.free_only?"включён":"не включён")+". ":preview.price==="public_preview"?"GigaChat Preview: публичный тариф на "+preview.public_tariff_date+" и подтверждение владельца. Текущий тариф по API не подтверждён. ":preview.price==="paid"?"В каталоге указана платная модель. ":"Стоимость не подтверждена. ")+ "Выбранные сообщения будут переданы Cloud.ru. Если ответ потеряется, повторной отправки автоматически не будет."));if(preview.mode==="council")host.append(e("p","field-hint","Доклады выбранных сестёр создаются независимо и будут вставлены в указанные места итогового запроса императрицы."));formatCalls(preview,host);host.append(append(e("div","form-actions"),button("Отмена",closeModal),button("Подтвердить",async()=>{closeModal();setBusy(true);status("Поручение отправляется…");try{const result=await api("/api/chat/send",{agent,request_id:preview.request_id});if(result.status==="completed"||result.status==="complete"||result.status==="success"){if($("message").value.trim()===original){$("message").value="";saveDraft()}contextByAgent[agent]=[];status(result.memory_warning||"Ответ сохранён локально.",Boolean(result.memory_warning));}else status(result.error||"Статус: "+result.status,true);await refresh()}catch(err){error(err);try{await refresh()}catch{}}finally{setBusy(false);}},"primary")))}
+function updateLiveChat(){
+ const host=$("messages"),run=activeRun;
+ if(!run||run.agent!==currentAgent||currentTab!=="chat"||run.finished){host.querySelectorAll("[data-live]").forEach(n=>n.remove());return}
+ const atEnd=host.scrollHeight-host.scrollTop-host.clientHeight<60;
+ host.querySelector(".welcome")?.remove();
+ if(!rows(state().messages).some(x=>x.request_id===run.id&&x.role==="user")&&!host.querySelector("[data-live='question']")){
+  const q=append(e("article","message user"),e("div","msg-label","Хозяин"),e("div","message-text",run.question));q.dataset.live="question";host.append(q)
+ }
+ let live=host.querySelector("[data-live='answer']");
+ if(!live){live=e("article","message assistant live-answer");live.dataset.live="answer";append(live,e("div","msg-label live-title"),e("div","fine live-stage"),e("div","message-text live-content"),e("div","live-reports"));host.append(live)}
+ const info=run.info||{},active=info.active_agent||run.agent;
+ live.querySelector(".live-title").textContent=role(active).name;
+ live.querySelector(".live-stage").textContent=info.stage==="report"?"Подготовка доклада":info.stage==="synthesis"?"Собирает итог":info.partial_text?"Ответ поступает":"Ожидание ответа Cloud.ru…";
+ live.querySelector(".live-content").textContent=info.partial_text||"";
+ const reports=rows(info.reports),reps=live.querySelector(".live-reports");
+ if(reps.dataset.count!==String(reports.length)){reps.replaceChildren(...reports.map(reportCard));reps.dataset.count=String(reports.length)}
+ if(atEnd)host.scrollTop=host.scrollHeight;
+}
+function clearSentDraft(run){
+ const text=run.agent===currentAgent?$("message").value:(drafts[run.agent]??readDraft(run.agent));
+ if(text.trim()!==run.question.trim())return;
+ drafts[run.agent]="";try{localStorage.setItem("aureiya-draft-"+run.agent,"")}catch{}
+ if(run.agent===currentAgent)$("message").value="";
+}
+async function finishRun(run,result){
+ if(run.finished)return;run.finished=true;
+ if(result?.status==="complete"){clearSentDraft(run);contextByAgent[run.agent]=[]}
+ if(activeRun===run){activeRun=null;setBusy(false)}
+ if(run.agent===currentAgent){
+  try{await refresh()}catch(err){error(err)}
+  if(result?.status==="complete")status(result.memory_warning||"Ответ сохранён локально.",Boolean(result.memory_warning));
+  else status(result?.error||"Результат не подтверждён. Автоматического повтора нет.",true)
+ }else status(role(run.agent).name+": "+(result?.status==="complete"?"ответ сохранён":"результат не подтверждён"),result?.status!=="complete");
+}
+async function pollRun(run){
+ let failures=0;
+ while(!run.finished){
+  try{
+   const r=await api("/api/chat/progress",{agent:run.agent,request_id:run.id});
+   if(run.finished)return;failures=0;run.info=r;
+   if(!["ready","pending"].includes(r.status)){await finishRun(run,r);return}
+   if(r.status==="ready"&&run.sendFailed){await finishRun(run,{status:"unknown",error:"Отправка не подтверждена. Проверь историю; повтор не выполнялся."});return}
+   setBusy(true);updateLiveChat();
+  }catch(err){if(++failures>=5&&run.sendFailed){await finishRun(run,{status:"unknown",error:"Не удалось проверить результат. Проверь историю, не повторяй запрос автоматически."});return}}
+  await new Promise(resolve=>setTimeout(resolve,300))
+ }
+}
+function beginRun(preview,original,agent){
+ if(activeRun&&!activeRun.finished)return;
+ const run={id:preview.request_id,agent,question:original,info:null,finished:false,sendFailed:false};activeRun=run;setBusy(true);status("Поручение отправляется…");updateLiveChat();
+ pollRun(run);
+ api("/api/chat/send",{agent,request_id:run.id}).then(result=>{if(result.status!=="pending")finishRun(run,result)}).catch(()=>{run.sendFailed=true;status("Проверяю состояние запроса…")});
+}
+function resumePending(){
+ if(activeRun)return;
+ const pending=rows(state().requests).find(q=>q.status==="pending");
+ if(!pending)return;
+ const run={id:pending.request_id,agent:currentAgent,question:pending.question,info:pending,finished:false,sendFailed:true};activeRun=run;setBusy(true);updateLiveChat();pollRun(run);
+}
+function sendPreview(preview,original,agent){
+ const host=modal("Подтверждение отправки");append(host,e("p","",preview.model+" · "+preview.call_count+" вызов(а)"),e("p","field-hint",(preview.price==="free"?"По свежему каталогу API обе цены нулевые. Free First: "+(preview.free_only?"включён":"не включён")+". ":preview.price==="public_preview"?"GigaChat Preview: публичный тариф на "+preview.public_tariff_date+" и подтверждение владельца. Текущий тариф по API не подтверждён. ":preview.price==="paid"?"В каталоге указана платная модель. ":"Стоимость не подтверждена. ")+"Выбранные сообщения будут переданы Cloud.ru. Если ответ потеряется, повторной отправки автоматически не будет."));
+ if(preview.mode==="council")host.append(e("p","field-hint","Доклады выбранных сестёр создаются независимо и будут вставлены в указанные места итогового запроса императрицы."));
+ formatCalls(preview,host);host.append(append(e("div","form-actions"),button("Отмена",closeModal),button("Подтвердить",()=>{closeModal();beginRun(preview,original,agent)},"primary")));
+}
 async function prepare(text,agent,agents,history){
  if(!state().configured){configure();return}
- try{setBusy(true);status("Подготовка контекста…");await refresh(false);const context=(contextByAgent[agent]||[]).map(x=>x.text).join("\n\n");if(context.length>12000)throw Error("Контекст длиннее 12 000 символов. Выбери меньше записей.");const request={agent,text,mode:agents.length?"council":"direct",agents,context,history};if(context)request.context_refs=(contextByAgent[agent]||[]).map(x=>x.id);const preview=await api("/api/chat/preview",request);status();sendPreview(preview,text,agent)}catch(err){error(err)}finally{setBusy(false)}
+ try{setBusy(true);status("Подготовка контекста…");const context=(contextByAgent[agent]||[]).map(x=>x.text).join("\n\n");if(context.length>12000)throw Error("Контекст длиннее 12 000 символов. Выбери меньше записей.");const request={agent,text,mode:agents.length?"council":"direct",agents,context,history};if(context)request.context_refs=(contextByAgent[agent]||[]).map(x=>x.id);const preview=await api("/api/chat/preview",request);if(agent!==currentAgent)return;status();sendPreview(preview,text,agent)}catch(err){error(err)}finally{setBusy(false)}
 }
 $("composer").addEventListener("submit",evt=>{evt.preventDefault();if(busy)return;const text=$("message").value.trim();if(!text)return;saveDraft();const agent=currentAgent;if(agent==="empress"&&$("council").checked){const a=checkbox("Сэйра · анализ и проверка",true),b=checkbox("Мию · поиск идей",true),h=checkbox("Включить историю беседы императрицы",true);formDialog("Состав совета",[a.node,b.node,h.node,e("p","field-hint","Сёстры увидят только исходное поручение и явно выбранный контекст, затем императрица соберёт ответ.")],async()=>{if(!a.input.checked&&!b.input.checked)throw Error("Выбери хотя бы одну сестру");const picked=[];if(a.input.checked)picked.push("elder");if(b.input.checked)picked.push("younger");await prepare(text,agent,picked,h.input.checked)},"Посмотреть контекст")}else prepare(text,agent,[],true)});
 $("message").addEventListener("input",saveDraft);$("message").addEventListener("keydown",evt=>{if(evt.key==="Enter"&&(evt.ctrlKey||evt.metaKey)&&!busy){evt.preventDefault();$("composer").requestSubmit()}});
@@ -150,12 +200,7 @@ function confirmAction(title,text,action){const host=modal(title);host.append(e(
 function reviewDialog(record){const method=textarea("","Какой способ работы нужно запомнить?"),outcome=select([["helped","Помогло"],["failed","Не помогло"]]),rating=select([["5","5 — отлично"],["4","4 — хорошо"],["3","3 — недостаточно"],["2","2 — плохо"],["1","1 — ошибка"]],"5");method.required=true;method.maxLength=1500;outcome.addEventListener("change",()=>rating.value=outcome.value==="helped"?"5":"3");formDialog("Урок из результата",[e("p","field-hint","Источник: "+record.title),field("Метод / вывод",method),field("Результат",outcome),field("Твоя оценка",rating),e("p","field-hint","Оценка подтверждает твой опыт, а не переобучает модель.")],()=>mutate("/api/memory/review",{source_id:record.id,method:method.value.trim(),outcome:outcome.value,rating:Number(rating.value)},"Урок сохранён."))}
 function lessonCard(l,shared=false){const card=e("article","card");append(card,append(e("div","card-head"),e("h4","",l.method||"Урок"),tag(l.outcome==="helped"?"Помогло":"Не помогло")),e("p","detail","Оценка: "+(l.rating??"—")+" / 5"),e("div","meta",(shared?"От "+role(l.agent).name:"Личный опыт")+" · "+(l.created_at?formatDate(l.created_at):"")));const acts=e("div","actions");acts.append(button("В контекст",()=>{const item={id:"l:"+l.id,text:lessonContext(l)};const list=contextByAgent[currentAgent]||[];if(!list.some(x=>x.id===item.id))list.push(item);contextByAgent[currentAgent]=list;header();status("Урок выбран для следующего подтверждения.")},"chip-button"));if(!shared){if(l.outcome==="helped")acts.append(button("Поделиться",()=>shareDialog(l),"chip-button"));if(rows(l.recipients).length){card.append(e("p","fine","Доступ: "+l.recipients.map(a=>role(a).name).join(", ")));acts.append(button("Закрыть доступ",()=>confirmAction("Прекратить обмен?","Личный урок сохранится.",()=>mutate("/api/memory/revoke",{kind:"share",id:l.id},"Обмен отозван.")),"chip-button"))}acts.append(button("Отозвать урок",()=>confirmAction("Отозвать урок?","Урок и доступ к нему станут неактивными.",()=>mutate("/api/memory/revoke",{kind:"lesson",id:l.id},"Урок отозван.")),"danger"))}card.append(acts);return card}
 function shareDialog(l){const others=Object.keys(roleDefaults).filter(a=>a!==currentAgent),checks=others.map(a=>({a,...checkbox(role(a).name,rows(l.recipients).includes(a))}));formDialog("Обмен опытом",[e("p","field-hint","Сёстры получат только выбранный урок, не его личный источник."),...checks.map(x=>x.node)],()=>mutate("/api/memory/share",{id:l.id,recipients:checks.filter(x=>x.input.checked).map(x=>x.a)},"Доступ обновлён."),"Поделиться")}
-function renderMemory(){
- const host=$("memory-panel");host.replaceChildren(panelHeading("Личный архив","Факты, предпочтения и источники опыта. Данные разделены по личностям.",button("+ Запись",addMemory,"primary")));
- const query=input("search","","Найти в личной памяти"),form=e("form","search-row"),results=e("div");const submit=e("button","secondary","Найти");submit.type="submit";form.append(query,submit);form.addEventListener("submit",async evt=>{evt.preventDefault();if(!query.value.trim())return;try{const r=await api("/api/memory/search",{agent:currentAgent,query:query.value.trim()});results.replaceChildren(section("Результаты поиска"));for(const item of rows(r.matches))results.append(item.type==="lesson"?lessonCard(item,item.agent!==currentAgent):memoryCard(item));if(!rows(r.matches).length)results.append(empty("Совпадения не найдены."))}catch(err){error(err)}});host.append(form,results);
- const records=rows(mem().records).filter(x=>x.active!==false);if(!records.length)host.append(empty("Пока нет сохранённых записей."));else for(const r of records)host.append(memoryCard(r));
- const shared=rows(mem().shared).filter(x=>x.active!==false);host.append(section("Общий опыт"));if(!shared.length)host.append(empty("Подтверждённые уроки других личностей появятся здесь после обмена."));else for(const l of shared)host.append(lessonCard(l,true));
-}
+function renderMemory(){return renderMemoryStudio()}
 function metric(label,value){return append(e("div","metric"),e("strong","",value??0),e("small","",label))}
 function renderGrowth(){
  const host=$("growth-panel");host.replaceChildren(panelHeading("Летопись развития","Измеряем подтверждённые результаты, а не вымышленные уровни силы."));

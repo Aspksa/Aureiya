@@ -22,10 +22,10 @@ MIMES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".woff2": "font/woff2"}
 
 class Application:
-    def __init__(self, path, provider=None, catalog_provider=None):
+    def __init__(self, path, provider=None, catalog_provider=None, stream_provider=None):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.chat = Conversations(path, provider=provider, catalog_provider=catalog_provider)
+        self.chat = Conversations(path, provider=provider, catalog_provider=catalog_provider, stream_provider=stream_provider)
         self.memory = Memory(path)
         self.tools = WorkTools(path)
         self.csrf = secrets.token_urlsafe(32)
@@ -39,19 +39,51 @@ class Application:
             raise ValueError("Неизвестный персонаж.")
         return value
 
-    def state(self, agent):
-        return {"agent": agent, "roles": ROLES, "conversation": self.chat.state(agent),
-                "memory": self.memory.state(agent), "tools": self.tools.state(agent)}
+    def state(self, agent, view="full"):
+        if view not in ("full","chat","memory","growth","tools"):
+            raise ValueError("Неизвестный раздел.")
+        conversation=self.chat.state(agent) if view in ("chat","full") else self.chat.profile(agent)
+        if view!="full":
+            # The message list already contains actual questions and answers.
+            # Do not send duplicate response evidence in every UI refresh.
+            conversation=dict(conversation,requests=[
+                {k:v for k,v in request.items() if k not in ("evidence","answer")}
+                for request in conversation.get("requests",[])])
+        if view=="full":
+            memory=self.memory.state(agent)
+        elif view=="growth":
+            memory=self.memory.state(agent)
+            memory.pop("records",None)
+        else:
+            memory=self.memory.summary(agent)
+        tools=self.tools.state(agent) if view in ("full","tools") else {}
+        return {"agent": agent, "roles": ROLES, "conversation": conversation,
+                "memory":memory,"tools":tools,"view":view}
 
     def route(self, path, data):
         if path == "/api/chat/catalog":
             if data:
                 raise ValueError("Каталог не принимает дополнительных параметров.")
             return self.chat.load_catalog()
+        if path == "/api/chat/catalog/state":
+            if data:
+                raise ValueError("Каталог не принимает дополнительных параметров.")
+            return self.chat.catalog_state()
         if path == "/api/chat/configure":
             return self.chat.configure({k:v for k,v in data.items() if k != "agent"})
         agent = self.agent(data.get("agent"))
         data = {k:v for k,v in data.items() if k != "agent"}
+        if path == "/api/chat/progress":
+            if set(data)!={"request_id"}:
+                raise ValueError("Нужен идентификатор запроса.")
+            result=self.chat.progress(agent,data["request_id"])
+            # Polling only observes durable requests; it never sends a model.
+            # Reconcile a completed response if original HTTP client disconnected.
+            if result.get("status") in ("complete","unknown","cancelled","failed") and result.get("evidence"):
+                warnings=self.save_evidence(result)
+                if warnings:
+                    result=dict(result,memory_warning="; ".join(warnings))
+            return {k:v for k,v in result.items() if k!="evidence"}
         if path == "/api/chat/preview":
             refs = data.pop("context_refs", None)
             if refs is not None:
@@ -84,6 +116,10 @@ class Application:
             if warnings:
                 result = dict(result, memory_warning="; ".join(warnings))
             return result
+        if path == "/api/memory/browse":
+            return self.memory.browse(agent,data)
+        if path == "/api/memory/detail":
+            return self.memory.detail(agent,data)
         if path == "/api/memory/add":
             return self.memory.add(agent, data)
         if path == "/api/memory/search":
@@ -109,16 +145,21 @@ class Application:
             raise ValueError("Неверный список источников памяти.")
         if len(set(refs)) != len(refs):
             raise ValueError("Источник памяти повторяется.")
-        state = self.memory.state(agent)
-        choices = {}
-        for record in state["records"]:
-            choices["r:" + record["id"]] = record["title"] + ": " + record["text"]
-        for lesson in state["lessons"] + state["shared"]:
-            outcome = "Помогло" if lesson["outcome"] == "helped" else "Не помогло"
-            choices["l:" + lesson["id"]] = f"Урок ({outcome}, оценка {lesson['rating']}/5): {lesson['method']}"
-        if any(ref not in choices for ref in refs):
-            raise ValueError("Выбранная память недоступна или отозвана.")
-        return "\n\n".join(choices[ref] for ref in refs)
+        choices=[]
+        for ref in refs:
+            if not ref.startswith(("r:","l:")):
+                raise ValueError("Неизвестный источник памяти.")
+            kind="record" if ref.startswith("r:") else "lesson"
+            try:
+                item=self.memory.detail(agent,{"type":kind,"id":ref[2:]})
+            except ValueError:
+                raise ValueError("Выбранная память недоступна или отозвана.") from None
+            if kind=="record":
+                choices.append(item["title"]+": "+item["text"])
+            else:
+                outcome="Помогло" if item["outcome"]=="helped" else "Не помогло"
+                choices.append(f"Урок ({outcome}, оценка {item['rating']}/5): {item['method']}")
+        return "\n\n".join(choices)
 
     def save_evidence(self, result):
         # Actual responses only. Memory remains local; review/sharing is explicit.
@@ -150,12 +191,17 @@ def handler_for(app):
                 "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 
         def output(self, code, payload, mime):
-            self.send_response(code)
-            self.secure_headers()
-            self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.send_response(code)
+                self.secure_headers()
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
+                # The browser may reload during an authorized stream. The
+                # durable request has already been saved; never resend it.
+                self.close_connection=True
 
         def json(self, code, data=None, error=None):
             packet = {"ok": error is None}
@@ -183,8 +229,9 @@ def handler_for(app):
                     self.json(200, {"csrf": app.csrf})
                     return
                 if parts.path == "/api/state":
-                    agent = app.agent(parse_qs(parts.query).get("agent", ["empress"])[0])
-                    self.json(200, app.state(agent))
+                    args=parse_qs(parts.query)
+                    agent = app.agent(args.get("agent", ["empress"])[0])
+                    self.json(200, app.state(agent,args.get("view",["full"])[0]))
                     return
                 # Serve only top-level shipped assets, never data or arbitrary paths.
                 name = "index.html" if parts.path == "/" else parts.path.removeprefix("/")
@@ -226,8 +273,8 @@ def handler_for(app):
 
     return Handler
 
-def create_server(path, port=0, provider=None, catalog_provider=None):
-    app = Application(path, provider, catalog_provider)
+def create_server(path, port=0, provider=None, catalog_provider=None, stream_provider=None):
+    app = Application(path, provider, catalog_provider, stream_provider)
     server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(app))
     server.daemon_threads = True
     return server

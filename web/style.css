@@ -11,3 +11,6 @@
 .free-tag,.free-model{color:#8ed1ac!important;border-color:rgba(119,204,157,.45)!important;background:rgba(78,162,109,.10)!important}
 .catalog-box .field-hint,.catalog-box .fine{margin:0}
 .free-text{color:#8ed1ac!important}
+.live-answer{border-left:2px solid #c8a46f;padding-left:16px}
+.live-stage{margin:5px 0;color:#d0aa72}
+.live-reports{display:grid;gap:8px;margin-top:8px}
