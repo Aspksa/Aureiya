@@ -31,10 +31,12 @@ async function api(path,body){
 }
 function status(text="",error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function error(err){status(err?.message||String(err),true)}
-function setBusy(next){busy=next;$("send").disabled=next;$("settings").disabled=next;
+function chatReady(){return Boolean(data&&data.agent===currentAgent&&data.view==="chat")}
+function setBusy(next){busy=next;$("send").disabled=next||!chatReady();$("settings").disabled=next;
  for(const c of document.querySelectorAll(".core"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));
 }
 function header(){
+ $("send").disabled=busy||!chatReady();
  const r=role(currentAgent);$("role-avatar").textContent=r.letter;$("role-avatar").className="role-avatar "+currentAgent;$("role-name").textContent=r.name;$("role-caption").textContent=String(r.title||"").toUpperCase();$("role-desc").textContent=r.description;
  const c=state();$("model-indicator").textContent=c.configured?c.model+(c.price==="free"?" · Бесплатно":c.price==="public_preview"?" · Preview":""):(c.model?"Нужен API-ключ":"Модель не выбрана");$("model-indicator").classList.toggle("free-model",c.price==="free");$("model-indicator").title=c.model||"Настройте модель Cloud.ru";
  $("council-field").hidden=currentAgent!=="empress";
@@ -50,7 +52,7 @@ async function refresh(render=true){
  data=incoming;header();if(render)renderPanel();if(view==="chat")resumePending();
 }
 function renderPanel(){if(currentTab==="chat")renderChat();if(currentTab==="memory")renderMemory();if(currentTab==="tools")renderTools();if(currentTab==="growth")renderGrowth()}
-function showTab(tab,load=true){currentTab=tab;for(const b of document.querySelectorAll(".tabs button")){const active=b.dataset.tab===tab;b.classList.toggle("active",active);b.setAttribute("aria-selected",String(active))}for(const name of ["chat","memory","tools","growth"])$(name+"-panel").hidden=name!==tab;if(load){if(tab!=="chat")$(tab+"-panel").replaceChildren(empty("Открываю раздел…"));else if(data?.view!=="chat")renderChat();refresh().catch(error)}else renderPanel()}
+function showTab(tab,load=true){currentTab=tab;header();for(const b of document.querySelectorAll(".tabs button")){const active=b.dataset.tab===tab;b.classList.toggle("active",active);b.setAttribute("aria-selected",String(active))}for(const name of ["chat","memory","tools","growth"])$(name+"-panel").hidden=name!==tab;if(load){if(tab!=="chat")$(tab+"-panel").replaceChildren(empty("Открываю раздел…"));else if(data?.view!=="chat")renderChat();refresh().catch(error)}else renderPanel()}
 async function selectAgent(agent){if(agent===currentAgent)return;saveDraft();councilByAgent[currentAgent]=$("council").checked;currentAgent=agent;data=null;for(const tab of ["memory","tools","growth"])$(tab+"-panel").replaceChildren();status();$("message").value=drafts[agent]??readDraft(agent);$("council").checked=!!councilByAgent[agent];header();showTab("chat",false);try{await refresh()}catch(err){error(err)}}
 function empty(text){return e("div","empty",text)}
 function tag(text,cls=""){return e("span","tag "+cls,text)}
@@ -185,10 +187,11 @@ function sendPreview(preview,original,agent){
  formatCalls(preview,host);host.append(append(e("div","form-actions"),button("Отмена",closeModal),button("Подтвердить",()=>{closeModal();beginRun(preview,original,agent)},"primary")));
 }
 async function prepare(text,agent,agents,history){
+ if(agent!==currentAgent||!chatReady()){status("Дождись загрузки беседы.");return}
  if(!state().configured){configure();return}
  try{setBusy(true);status("Подготовка контекста…");const context=(contextByAgent[agent]||[]).map(x=>x.text).join("\n\n");if(context.length>12000)throw Error("Контекст длиннее 12 000 символов. Выбери меньше записей.");const request={agent,text,mode:agents.length?"council":"direct",agents,context,history};if(context)request.context_refs=(contextByAgent[agent]||[]).map(x=>x.id);const preview=await api("/api/chat/preview",request);if(agent!==currentAgent)return;status();sendPreview(preview,text,agent)}catch(err){error(err)}finally{setBusy(false)}
 }
-$("composer").addEventListener("submit",evt=>{evt.preventDefault();if(busy)return;const text=$("message").value.trim();if(!text)return;saveDraft();const agent=currentAgent;if(agent==="empress"&&$("council").checked){const a=checkbox("Сэйра · анализ и проверка",true),b=checkbox("Мию · поиск идей",true),h=checkbox("Включить историю беседы императрицы",true);formDialog("Состав совета",[a.node,b.node,h.node,e("p","field-hint","Сёстры увидят только исходное поручение и явно выбранный контекст, затем императрица соберёт ответ.")],async()=>{if(!a.input.checked&&!b.input.checked)throw Error("Выбери хотя бы одну сестру");const picked=[];if(a.input.checked)picked.push("elder");if(b.input.checked)picked.push("younger");await prepare(text,agent,picked,h.input.checked)},"Посмотреть контекст")}else prepare(text,agent,[],true)});
+$("composer").addEventListener("submit",evt=>{evt.preventDefault();if(busy||!chatReady())return;const text=$("message").value.trim();if(!text)return;saveDraft();const agent=currentAgent;if(agent==="empress"&&$("council").checked){const a=checkbox("Сэйра · анализ и проверка",true),b=checkbox("Мию · поиск идей",true),h=checkbox("Включить историю беседы императрицы",true);formDialog("Состав совета",[a.node,b.node,h.node,e("p","field-hint","Сёстры увидят только исходное поручение и явно выбранный контекст, затем императрица соберёт ответ.")],async()=>{if(!a.input.checked&&!b.input.checked)throw Error("Выбери хотя бы одну сестру");const picked=[];if(a.input.checked)picked.push("elder");if(b.input.checked)picked.push("younger");await prepare(text,agent,picked,h.input.checked)},"Посмотреть контекст")}else prepare(text,agent,[],true)});
 $("message").addEventListener("input",saveDraft);$("message").addEventListener("keydown",evt=>{if(evt.key==="Enter"&&(evt.ctrlKey||evt.metaKey)&&!busy){evt.preventDefault();$("composer").requestSubmit()}});
 $("include-memory").addEventListener("change",()=>{if($("include-memory").checked)chooseContext();else contextByAgent[currentAgent]=[]});
 function addMemory(){
