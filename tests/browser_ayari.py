@@ -31,6 +31,9 @@ def main():
                 expect(page.locator("#footer-status")).to_have_text("Хранение на этом компьютере")
                 page.locator(".personal-role[data-agent=attendant]").click()
                 expect(page.locator(".attendant-month-grid")).to_be_visible()
+                expect(page.get_by_role("tablist",name="Кабинет Аяри")).to_be_visible()
+                expect(page.get_by_role("tab",name="Календарь",exact=True)).to_have_attribute("aria-selected","true")
+                expect(page.locator(".attendant-planner")).to_have_count(0)
                 expect(page.locator("#chat-panel")).not_to_be_visible()
                 # Explicit all-day selection and checklist; no guessed time.
                 page.get_by_role("button",name="+ На этот день",exact=True).click()
@@ -88,13 +91,19 @@ def main():
                 expect(page.locator("#status")).to_contain_text("Поправка учтена")
                 expect(page.locator(".attendant-hour-slot[data-hour='12:00']")).to_contain_text("Встреча")
                 # Deterministic local planning is calculated automatically when expanded.
-                page.locator(".attendant-planner:not(.attendant-documents)>summary").click()
+                page.get_by_role("tab",name="Планирование",exact=True).click()
+                expect(page.get_by_role("tab",name="Планирование",exact=True)).to_have_attribute("aria-selected","true")
+                expect(page.locator(".attendant-calendar")).to_have_count(0)
+                expect(page.get_by_label("Дата планирования",exact=True)).to_have_value(tomorrow)
                 expect(page.locator(".attendant-planner-result")).to_contain_text("Встреча")
                 page.get_by_role("button",name="Поправки",exact=True).click()
                 expect(page.locator(".attendant-planner-result")).to_contain_text("11:00 → 12:00")
                 page.get_by_role("button",name="Неделя",exact=True).last.click()
                 expect(page.locator(".attendant-workload-row")).to_have_count(7)
-                # History after completion.
+                # History after completion in a dedicated full-width workspace.
+                page.get_by_role("tab",name="Дела",exact=True).click()
+                expect(page.locator(".ayari-task-workspace")).to_be_visible()
+                expect(page.locator(".attendant-month-grid")).to_have_count(0)
                 page.locator(".attendant-agenda .attendant-task-row").filter(has_text="Встреча").click()
                 page.get_by_role("button",name="Выполнено",exact=True).click()
                 expect(page.locator("#modal")).not_to_be_visible()
@@ -113,10 +122,17 @@ def main():
                 page.get_by_role("button",name="Прочитано",exact=True).click()
                 expect(page.locator("#attendant-reminders")).not_to_be_visible()
                 # Backup remains local.
-                page.locator(".attendant-documents>summary").click()
+                page.get_by_role("tab",name="Документы",exact=True).click()
+                expect(page.locator(".attendant-documents")).to_be_visible()
+                expect(page.locator(".attendant-agenda")).to_have_count(0)
                 page.get_by_role("button",name="Резервная копия",exact=True).click()
                 page.get_by_role("button",name="Подтвердить",exact=True).click()
                 expect(page.locator("#status")).to_contain_text("Копия создана")
+                # Keyboard navigation to the first workspace tab; calendar mode/date preserved.
+                page.get_by_role("tab",name="Документы",exact=True).focus()
+                page.keyboard.press("Home")
+                expect(page.get_by_role("tab",name="Календарь",exact=True)).to_have_attribute("aria-selected","true")
+                expect(page.locator(".attendant-hours")).to_be_visible()
                 page.get_by_role("button",name="+ На этот день",exact=True).click()
                 page.locator("#modal input[type=text]").first.fill("Повторяющееся поручение")
                 page.locator("#modal").get_by_text("На весь день (без точного времени)",exact=True).click()
@@ -131,13 +147,24 @@ def main():
                 expect(page.locator(".attendant-agenda")).to_contain_text("Повторяющееся поручение")
                 assert not errors,errors
                 assert not called,"unexpected model call"
-                for width in (1024,1440,1920):
+                for width in (390,1024,1440,1920):
                     page.set_viewport_size({"width":width,"height":920})
-                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"),width
+                    for tab in ("Календарь","Дела","Планирование","Документы"):
+                        locator=page.get_by_role("tab",name=tab,exact=True)
+                        locator.click()
+                        expect(locator).to_have_attribute("aria-selected","true")
+                        expect(page.get_by_role("tabpanel")).to_be_visible()
+                        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"),(width,tab)
+                page.locator(".role-row[data-agent=empress]").click()
+                expect(page.locator("#role-name")).to_have_text("Аурэйя")
+                expect(page.locator(".tabs")).to_be_visible()
+                assert not page.locator("body").evaluate("el=>el.classList.contains('attendant-mode')")
+                assert not errors,errors
+                assert not called
                 browser.close()
         finally:
             server.shutdown();thread.join();server.server_close()
-    print("Ayari 0.8 UI: all-day, checklist, links, timed drag, planner, history, reminders, local backup passed")
+    print("Ayari 0.9 UI: tabs, keyboard, all-day, checklist, links, timed drag, planner, history, reminders, local backup passed")
 
 if __name__=="__main__":
     main()
