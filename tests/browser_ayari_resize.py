@@ -1,5 +1,6 @@
 """Actual Chromium duration resize in week/day, local saved data only."""
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -138,6 +139,12 @@ def main():
                     verify_duration(105)
                     page.mouse.up()
                     expect(daygrip).to_have_attribute("aria-valuenow","135")
+                    # The preview already exposes the candidate value. Wait for
+                    # the server acknowledgement and refreshed, enabled slider
+                    # before starting another independent keyboard gesture.
+                    expect(daygrip).not_to_have_attribute("aria-disabled","true")
+                    expect(row.locator(".ayari-duration-preview")).not_to_be_visible()
+                    expect(daygrip).not_to_have_attribute("aria-valuetext",re.compile("не сохранено"))
                     verify_duration(135)
                     # A second local session modifies duration while the UI is
                     # previewing. The stale edit must not overwrite that result.
