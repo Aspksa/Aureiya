@@ -59,6 +59,7 @@ def move_to_trash(conn,row,stamp):
     deleted=conn.execute("DELETE FROM work_tasks WHERE id=? AND agent=?",(task_id,ATTENDANT))
     if deleted.rowcount!=1:
         raise ValueError("Задача больше недоступна")
+    tasks.record_event(conn,"deleted",item,None,stamp)
     # Keep assignment-key tombstones and the series cursor, unchanged.
     return {"deleted":task_id,"trashed":True}
 
@@ -80,12 +81,16 @@ def _snapshot(entry):
     except (ValueError,TypeError):
         raise ValueError("Запись корзины повреждена") from None
     if (not isinstance(row,dict) or not _BASE_COLUMNS.issubset(row)
-            or not set(tasks.META_COLUMNS).issubset(row)
+            or not (set(tasks.META_COLUMNS)-set(tasks.EVIDENCE_DEFAULTS)).issubset(row)
             or row["agent"]!=ATTENDANT or type(row["id"]) is not int or row["id"]!=entry["task_id"]
             or row["status"] not in _STATUSES or any(v is not None and type(v) not in (str,int,float) for v in row.values())
             or not isinstance(row["title"],str)
             or not isinstance(row["note"],str) or not isinstance(reminders,list)):
         raise ValueError("Запись корзины повреждена")
+    # Old 1.0 snapshots predate calendar groups and completion evidence.
+    # Restore them with explicit legacy defaults, not reconstructed history.
+    for field,default in tasks.EVIDENCE_DEFAULTS.items():
+        row.setdefault(field,default)
     ids=set()
     for r in reminders:
         if (not isinstance(r,dict) or set(r)!=_REMINDER_COLUMNS or r["task_id"]!=row["id"]
@@ -157,6 +162,8 @@ def restore(conn,item,now):
         row["status"]="cancelled"
         row["completed_at"]=None
         row["updated_at"]=tasks.iso(now)
+        for field in tasks.COMPLETION_FIELDS:
+            row[field]=tasks.EVIDENCE_DEFAULTS[field]
     # Use only SQLite schema column names, never request-provided identifiers.
     # An unexpected column is an unsupported snapshot/schema and blocks
     # restoration rather than silently dropping a field from it.
@@ -180,6 +187,7 @@ def restore(conn,item,now):
     restored=conn.execute("SELECT * FROM work_tasks WHERE id=? AND agent=?",(item,ATTENDANT)).fetchone()
     if restored is None:
         raise ValueError("Задача не восстановлена")
+    tasks.record_event(conn,"restored",None,restored,tasks.iso(now))
     return dict(tasks.result_row(restored,now,conn),restored=True,restore_note=note)
 
 
@@ -188,5 +196,8 @@ def purge(conn,item,confirmed):
         raise ValueError("Окончательное удаление требует явного подтверждения")
     _entry(conn,item)
     conn.execute("DELETE FROM work_task_trash WHERE task_id=?",(item,))
+    # Honor permanent deletion of task-specific evidence as well. Identity
+    # tombstones remain, and previous backups are not altered.
+    conn.execute("DELETE FROM work_task_events WHERE task_id=?",(item,))
     # Preserve identity tombstones; no automatic removal of backup copies.
     return {"purged":item,"note":PURGE_NOTE}

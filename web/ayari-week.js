@@ -65,9 +65,160 @@ function ayariWeekEvents(known,key){
  flush();
  return {events,allDay,maxLanes};
 }
+const AYARI_DURATION_MIN=1,AYARI_DURATION_MAX=10080,AYARI_DURATION_SNAP=15;
+let ayariDurationEditing=null;
+let ayariDurationRefreshPending=false;
+function ayariDurationEditActive(){return !!ayariDurationEditing?.isConnected}
+function ayariReleaseDurationDraft(grip,flush=true){
+ if(ayariDurationEditing===grip)ayariDurationEditing=null;
+ if(ayariDurationRefreshPending&&flush&&!ayariDurationEditActive()){ayariDurationRefreshPending=false;queueMicrotask(()=>{if(currentAgent==="attendant"&&currentTab==="tools"&&!ayariDurationEditActive())renderAttendantStudio()})}
+}
+function ayariCanResizeDuration(t){
+ const start=Date.parse(t?.start_at||""),end=Date.parse(t?.due_at||"");
+ return currentAgent==="attendant"&&attendantOpen(t)&&!t.all_day_date&&
+   Number.isInteger(t.duration_minutes)&&t.duration_minutes>=AYARI_DURATION_MIN&&
+   t.duration_minutes<=AYARI_DURATION_MAX&&Number.isFinite(start)&&Number.isFinite(end)&&
+   end-start===t.duration_minutes*60000;
+}
+function ayariDurationClamp(value){return Math.max(AYARI_DURATION_MIN,Math.min(AYARI_DURATION_MAX,value))}
+function ayariDurationSnap(value){return ayariDurationClamp(Math.round(value/AYARI_DURATION_SNAP)*AYARI_DURATION_SNAP)}
+function ayariDurationEnd(task,minutes){
+ const end=new Date(Date.parse(task.start_at)+minutes*60000),day=attendantDateKey(end);
+ return attendantDateText(day)+" · "+attendantTimeText(end.toISOString());
+}
+function ayariDurationHandle(task,context){
+ if(!ayariCanResizeDuration(task))return null;
+ const parent=context.container,original=task.duration_minutes;
+ const grip=e("div","ayari-duration-handle","↕");
+ grip.dataset.taskId=String(task.id);grip.draggable=false;grip.tabIndex=0;
+ grip.setAttribute("role","slider");grip.setAttribute("aria-orientation","vertical");
+ grip.setAttribute("aria-label","Изменить длительность: "+(task.title||"Поручение"));
+ grip.setAttribute("aria-valuemin",String(AYARI_DURATION_MIN));
+ grip.setAttribute("aria-valuemax",String(AYARI_DURATION_MAX));
+ grip.setAttribute("aria-description","Перетащи вверх или вниз. Стрелки вверх и влево — короче, вниз и вправо — длиннее на 15 минут; Enter сохранить, Escape отменить.");
+ grip.title="Длительность: перетащи вверх/вниз • шаг 15 мин • стрелки, Enter, Esc";
+ const preview=e("span","ayari-duration-preview");
+ preview.hidden=true;preview.setAttribute("aria-live","polite");preview.dataset.taskId=String(task.id);
+ parent.append(grip,preview);
+ let value=original,drag=null,saving=false,keyboard=false;
+ function aria(){
+  grip.setAttribute("aria-valuenow",String(value));
+  grip.setAttribute("aria-valuetext",value+" мин, до "+ayariDurationEnd(task,value)+(value!==original?", не сохранено":""));
+ }
+ function show(next){
+  value=ayariDurationClamp(next);
+  const changed=value!==original;
+  parent.classList.toggle("ayari-duration-resizing",changed);
+  preview.hidden=!changed;
+  parent.dataset.previewDuration=changed?String(value):"";
+  preview.textContent=changed?"До "+ayariDurationEnd(task,value)+" · "+value+" мин · не сохранено":"";
+  if(context.kind==="week"){
+   // Only the visible end segment is editable. Clip the provisional geometry
+   // at midnight, while the textual preview shows the true prospective end.
+   const endMinute=(Date.parse(task.start_at)+value*60000-ayariWeekDateStart(context.key))/60000;
+   const clipped=Math.max(context.item.start,Math.min(1440,endMinute));
+   parent.style.height=((clipped-context.item.start)/1440*100)+"%";
+   parent.classList.toggle("ayari-duration-continues",changed&&endMinute>1440);
+  }
+  aria();
+ }
+ function releaseCapture(pointerId){
+  try{if(grip.hasPointerCapture(pointerId))grip.releasePointerCapture(pointerId)}catch{}
+ }
+ function cancel(flush=true){
+  const pointer=drag?.pointerId;drag=null;keyboard=false;
+  if(pointer!==undefined)releaseCapture(pointer);
+  show(original);ayariReleaseDurationDraft(grip,flush);
+ }
+ async function save(){
+  if(saving||value===original){cancel();return}
+  if(currentAgent!=="attendant"||!parent.isConnected){cancel();return}
+  const minutes=value;keyboard=false;saving=true;ayariReleaseDurationDraft(grip,false);ayariDurationRefreshPending=false;grip.setAttribute("aria-disabled","true");
+  preview.textContent="Сохраняю длительность…";
+  try{
+   // Omit start_at deliberately: duration-only edit keeps the saved start
+   // unchanged. Clear due_at so the backend computes the real new end.
+   const result=await attendantTaskMutation("/api/tools/action",{
+    action:"task_update",id:task.id,duration_minutes:minutes,due_at:null,
+    expected_start_at:task.start_at,expected_duration_minutes:original,expected_status:task.status,
+    ...(typeof task.updated_at==="string"?{expected_updated_at:task.updated_at}:{})
+   },"Длительность изменена.");
+   if(!result||result.id!==task.id||result.duration_minutes!==minutes||
+      Date.parse(result.start_at)!==Date.parse(task.start_at)||
+      Date.parse(result.due_at)!==Date.parse(result.start_at)+minutes*60000)
+    throw Error("Полученное расписание изменилось. Проверь начало и длительность поручения.");
+   // attendantTaskMutation refreshes actual saved state before returning.
+   if(parent.isConnected)show(original);
+  }catch(err){
+   if(parent.isConnected)show(original);
+   try{if(currentAgent==="attendant")await refresh()}catch{}
+   if(currentAgent==="attendant")status((err?.message||"Не удалось сохранить длительность.")+" Проверь актуальное расписание; повтор не выполнялся.",true);
+  }finally{
+   saving=false;if(parent.isConnected)grip.removeAttribute("aria-disabled")
+  }
+ }
+ grip.addEventListener("dragstart",evt=>{evt.preventDefault();evt.stopPropagation()});
+ grip.addEventListener("click",evt=>{evt.preventDefault();evt.stopPropagation()});
+ grip.addEventListener("pointerdown",evt=>{
+  if(saving||drag||evt.button!==0||evt.isPrimary===false)return;
+  evt.preventDefault();evt.stopPropagation();
+  if(keyboard)cancel(false);
+  ayariDurationEditing=grip;
+  grip.focus({preventScroll:true});
+  const scroll=parent.closest(context.kind==="week"?".ayari-week-scroll":".attendant-hours");
+  drag={pointerId:evt.pointerId,y:evt.clientY,scroll,scrollTop:scroll?.scrollTop||0};
+  try{grip.setPointerCapture(evt.pointerId)}catch{drag=null;cancel()}
+ });
+ function move(evt){
+  if(!drag||drag.pointerId!==evt.pointerId)return;
+  const delta=evt.clientY-drag.y+(drag.scroll?.scrollTop||0)-drag.scrollTop;
+  show(Math.abs(delta)<3?original:ayariDurationSnap(original+delta*60/AYARI_WEEK_ROW_HEIGHT));
+ }
+ grip.addEventListener("pointermove",evt=>{if(drag&&drag.pointerId===evt.pointerId){evt.preventDefault();evt.stopPropagation();move(evt)}});
+ grip.addEventListener("pointerup",evt=>{
+  if(!drag||drag.pointerId!==evt.pointerId)return;
+  evt.preventDefault();evt.stopPropagation();move(evt);
+  const pointer=drag.pointerId;drag=null;releaseCapture(pointer);
+  if(value!==original)void save();else cancel();
+ });
+ grip.addEventListener("pointercancel",evt=>{if(drag?.pointerId===evt.pointerId)cancel()});
+ grip.addEventListener("lostpointercapture",evt=>{if(drag?.pointerId===evt.pointerId)cancel()});
+ grip.addEventListener("blur",()=>{if(!saving&&(keyboard||drag))cancel()});
+ grip.addEventListener("keydown",evt=>{
+  if(saving)return;
+  if(evt.key==="Escape"){evt.preventDefault();evt.stopPropagation();cancel();return}
+  if(drag)return;
+  if(evt.key==="Enter"||evt.key===" "){
+   evt.preventDefault();evt.stopPropagation();if(keyboard)void save();return;
+  }
+  let next;
+  if(evt.key==="ArrowDown"||evt.key==="ArrowRight")next=ayariDurationClamp((Math.floor(value/15)+1)*15);
+  else if(evt.key==="ArrowUp"||evt.key==="ArrowLeft")next=ayariDurationClamp((Math.ceil(value/15)-1)*15);
+  else if(evt.key==="Home")next=AYARI_DURATION_MIN;
+  else if(evt.key==="End")next=AYARI_DURATION_MAX;
+  else return;
+  evt.preventDefault();evt.stopPropagation();keyboard=true;ayariDurationEditing=grip;show(next);
+ });
+ aria();return grip;
+}
+function ayariAttachDayDuration(card,task,selected){
+ if(!ayariCanResizeDuration(task))return card;
+ const dayEnd=ayariWeekDateStart(selected)+86400000;
+ if(Date.parse(task.due_at)>dayEnd){
+  // The day list only contains the beginning, not the actual end segment.
+  card.title=(card.title?card.title+" · ":"")+"Продолжается до "+ayariDurationEnd(task,task.duration_minutes)+". Измени длительность в деталях или на конечном отрезке недели.";
+  card.append(e("span","ayari-day-continuation","↦"));
+  return card;
+ }
+ const wrapper=e("div","ayari-day-duration-row");
+ wrapper.dataset.taskId=String(task.id);
+ wrapper.append(card);ayariDurationHandle(task,{kind:"day",container:wrapper,key:selected});
+ return wrapper;
+}
+
 function ayariWeekEventNode(item,key){
  const t=item.task,position=e("div","ayari-week-event-position "+attendantCategoryClass(t.category)+(item.point?" deadline":" interval"));
- position.dataset.taskId=String(t.id);position.dataset.date=key;
+ position.dataset.taskId=String(t.id);position.dataset.date=key;position.classList.add("group-"+(t.calendar_group||"personal"));
  position.dataset.startMinute=String(item.start);position.dataset.endMinute=String(item.end);
  position.dataset.lane=String(item.lane);position.dataset.lanes=String(item.lanes);
  position.style.top=(item.start/1440*100)+"%";
@@ -77,7 +228,7 @@ function ayariWeekEventNode(item,key){
  if(!item.point)position.append(e("span","ayari-week-extent"));
  else position.append(e("span","ayari-week-deadline-marker"));
  const b=button("",()=>attendantTaskDetail(t),"ayari-week-event-button "+(item.point?"deadline-label":item.end-item.start<35?"short-label":"interval-label"));
- b.dataset.taskId=String(t.id);
+ b.dataset.taskId=String(t.id);b.classList.add("ayari-calendar-event","group-"+(t.calendar_group||"personal"));
  if(t.status==="done")b.classList.add("done");
  if(t.status==="cancelled")b.classList.add("cancelled");
  const time=e("small","ayari-week-event-time",item.text),label=e("strong","ayari-week-event-title",t.title||"Поручение");
@@ -86,13 +237,16 @@ function ayariWeekEventNode(item,key){
  b.setAttribute("aria-label",actual);
  attendantDragSource(b,t);
  b.title=actual+(b.draggable?" · Перетащи на дату или час":"");
- position.append(b);return position;
+ position.append(b);
+ if(!item.point&&!item.endsAfter)ayariDurationHandle(t,{kind:"week",container:position,item,key});
+ else if(!item.point&&item.endsAfter)b.title+=" · Изменение длительности на конечном отрезке";
+ return position;
 }
 function ayariWeekAllDay(items,key){
  const cell=e("div","ayari-week-all-day-cell");cell.dataset.date=key;cell.setAttribute("aria-label","Весь день, "+attendantDateText(key));
  for(const t of items){
   const b=button(t.title||"Поручение",()=>attendantTaskDetail(t),"ayari-week-all-day-task "+attendantCategoryClass(t.category)+(t.status==="done"?" done":""));
-  b.dataset.taskId=String(t.id);b.setAttribute("aria-label",(t.title||"Поручение")+" · весь день, "+attendantDateText(key));
+  b.dataset.taskId=String(t.id);b.classList.add("ayari-calendar-event","group-"+(t.calendar_group||"personal"));b.setAttribute("aria-label",(t.title||"Поручение")+" · весь день, "+attendantDateText(key));
   attendantDragSource(b,t);cell.append(b);
  }
  const add=button("+",()=>{attendantTaskDialog(null,false,key);const label=[...$("modal-content").querySelectorAll('input[type="checkbox"]')].find(x=>x.parentElement?.textContent.includes("На весь день"));if(label&&!label.checked)label.click()},"ayari-week-all-day-add");
@@ -185,8 +339,11 @@ function ayariWeekGrid(tasks,data,remote,selected,today){
   column.append(layer);body.append(column);
  }
  board.append(body);scroll.append(board);host.append(scroll);
+ // Sticky headers must never hide keyboard-focused event/resize controls.
+ scroll.addEventListener("focusin",evt=>{if(!evt.target.closest(".ayari-week-time-body"))return;const el=evt.target.getBoundingClientRect(),top=stack.getBoundingClientRect().bottom+8,bottom=scroll.getBoundingClientRect().bottom-8;if(el.top<top)scroll.scrollTop-=top-el.top;else if(el.bottom>bottom)scroll.scrollTop+=el.bottom-bottom});
  requestAnimationFrame(()=>{
   if(!scroll.isConnected)return;
+  scroll.style.setProperty("--ayari-sticky-head",Math.ceil(stack.getBoundingClientRect().height)+"px");
   if(ayariWeekScrollTop!==null)scroll.scrollTop=ayariWeekScrollTop;
   else{
    const shifted=attendantLocalShift();

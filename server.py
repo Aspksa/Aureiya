@@ -17,6 +17,8 @@ from ayari_planning import Planner
 from ayari_backup import backup
 from ayari_autobackup import AutoBackup
 from ayari_delegation import delegation_preview
+from ayari_schedule import PersonalSchedule
+from ayari_insights import Insights
 
 ROOT = Path(__file__).resolve().parent
 AGENTS = frozenset(ROLES)
@@ -34,6 +36,8 @@ class Application:
         self.tools = WorkTools(path)
         self.path = path
         self.planner = Planner(path)
+        self.personal_schedule = PersonalSchedule(path)
+        self.insights = Insights(path)
         self.autobackup = AutoBackup(path, enabled=automatic_backups)
         self.csrf = secrets.token_urlsafe(32)
         self.evidence_lock = threading.Lock()
@@ -45,6 +49,14 @@ class Application:
         if not isinstance(value, str) or value not in AGENTS:
             raise ValueError("Неизвестный персонаж.")
         return value
+
+    def _observe_ayari_overdue(self):
+        # An observation is a real local sample, not backfilled history. A
+        # temporarily busy database must not undo a successful task mutation.
+        try:
+            self.insights.observe_overdue("attendant")
+        except sqlite3.Error:
+            pass
 
     def state(self, agent, view="full"):
         if view not in ("full","chat","memory","growth","tools"):
@@ -66,6 +78,8 @@ class Application:
         else:
             memory=self.memory.summary(agent)
         tools=self.tools.state(agent) if view in ("full","tools") else {}
+        if agent=="attendant" and view in ("full","tools"):
+            self._observe_ayari_overdue()
         return {"agent": agent, "roles": ROLES, "conversation": conversation,
                 "memory":memory,"tools":tools,"view":view}
 
@@ -143,6 +157,10 @@ class Application:
             return delegation_preview(agent, data)
         if path == "/api/ayari/action":
             action = data.get("action")
+            if action in ("schedule_get", "schedule_weekly", "schedule_override", "schedule_leave_add", "schedule_leave_remove", "schedule_year", "schedule_upcoming"):
+                return self.personal_schedule.action(agent, action, data)
+            if action == "insights_report":
+                return self.insights.action(agent, "report", dict(data, action="report"))
             if action == "backup_status":
                 if agent != "attendant" or set(data) != {"action"}:
                     raise ValueError("Резервная копия доступна в кабинете Аяри.")
@@ -153,7 +171,11 @@ class Application:
                 return backup(self.path)
             return self.planner.action(agent, action, data)
         if path == "/api/tools/action":
-            return self.tools.action(agent, data.get("action"), data)
+            action=data.get("action")
+            result=self.tools.action(agent, action, data)
+            if action=="task_assign" or (agent=="attendant" and action in ("task_add","task_update","task_delete","task_trash_restore","task_trash_purge","recurrence_stop","task_checklist_toggle")):
+                self._observe_ayari_overdue()
+            return result
         if path == "/api/tools/search":
             if agent not in ("empress", "younger"):
                 raise ValueError("Публичный поиск выполняет Мию или Аурэйя.")

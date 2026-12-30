@@ -70,7 +70,7 @@ def main():
                     expect(b).to_have_attribute("data-end-minute","630")
                     assert a.get_attribute("data-lane")!=b.get_attribute("data-lane")
                     assert a.get_attribute("data-lanes")==b.get_attribute("data-lanes")
-                    expect(deadline).to_have_class("ayari-week-event-position cat-home deadline")
+                    expect(deadline).to_have_class("ayari-week-event-position cat-home deadline group-personal")
                     expect(deadline).to_have_attribute("data-start-minute","585")
                     expect(deadline).to_have_attribute("data-end-minute","585")
                     expect(deadline.locator(".ayari-week-deadline-marker")).to_have_count(1)

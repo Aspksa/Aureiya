@@ -11,9 +11,19 @@ from datetime import date, datetime, timedelta, timezone
 ATTENDANT = "attendant"
 LOCAL = timezone(timedelta(hours=10))
 CATEGORIES = ("none","personal","work","home","shopping","health","study","other")
+CALENDAR_GROUPS = ("personal","work","family")
+EVIDENCE_DEFAULTS = {
+    "calendar_group":"personal","actual_minutes":None,"completion_verified":0,
+    "completed_due_at":None,"completed_all_day_date":None,"completed_start_at":None,
+    "completed_planned_minutes":None,"completed_category":None,
+    "completed_calendar_group":None,"completion_recorded_at":None,
+}
+COMPLETION_FIELDS = tuple(k for k in EVIDENCE_DEFAULTS if k!="calendar_group")
+EVENT_FIELDS = ("status","due_at","all_day_date","start_at","duration_minutes","category",
+                "calendar_group","priority","completed_at",*COMPLETION_FIELDS)
 REPEATS = ("none","daily","weekly","monthly")
 EXTRA_FIELDS = frozenset(("all_day_date","start_at","duration_minutes","category",
-                          "reminder_minutes","checklist","document_ids","links","repeat","repeat_until"))
+                          "reminder_minutes","checklist","document_ids","links","repeat","repeat_until","calendar_group"))
 COLUMN_DEFS = {
     "all_day_date": "TEXT", "start_at": "TEXT", "duration_minutes": "INTEGER",
     "category": "TEXT NOT NULL DEFAULT 'none'", "reminder_minutes_json": "TEXT NOT NULL DEFAULT '[]'",
@@ -21,13 +31,18 @@ COLUMN_DEFS = {
     "links_json": "TEXT NOT NULL DEFAULT '[]'", "repeat": "TEXT NOT NULL DEFAULT 'none'",
     "repeat_until": "TEXT", "series_id": "TEXT", "occurrence_key": "TEXT",
     "occurrence_modified": "INTEGER NOT NULL DEFAULT 0",
+    "calendar_group": "TEXT NOT NULL DEFAULT 'personal'",
+    "actual_minutes": "INTEGER", "completion_verified": "INTEGER NOT NULL DEFAULT 0",
+    "completed_due_at": "TEXT", "completed_all_day_date": "TEXT", "completed_start_at": "TEXT",
+    "completed_planned_minutes": "INTEGER", "completed_category": "TEXT",
+    "completed_calendar_group": "TEXT", "completion_recorded_at": "TEXT",
 }
 META_COLUMNS = tuple(COLUMN_DEFS)
 PUBLIC_META = ("all_day_date","start_at","duration_minutes")
 FULL_FIELDS = """id,title,note,due_at,priority,status,created_at,updated_at,completed_at,
                  assigned_by,assigned_at,""" + ",".join(META_COLUMNS)
 SUMMARY_FIELDS = """id,title,due_at,priority,status,created_at,updated_at,completed_at,
-                    assigned_by,assigned_at,all_day_date,start_at,duration_minutes"""
+                    assigned_by,assigned_at,all_day_date,start_at,duration_minutes,calendar_group"""
 MAX_EXPANSION = 500
 MAX_PER_SERIES = 366
 EXPANSION_WINDOW = 30
@@ -68,7 +83,7 @@ def decode(value):
         return []
 
 
-def migrate(conn):
+def migrate(conn,now=None):
     """Call inside an IMMEDIATE transaction after creating work_tasks."""
     columns={r["name"] for r in conn.execute("PRAGMA table_info(work_tasks)")}
     for name,definition in COLUMN_DEFS.items():
@@ -87,6 +102,8 @@ def migrate(conn):
         ON work_tasks(series_id,occurrence_key) WHERE series_id IS NOT NULL""")
     conn.execute("""CREATE INDEX IF NOT EXISTS work_task_day_idx
         ON work_tasks(agent,all_day_date,start_at,due_at)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS work_task_group_idx
+        ON work_tasks(agent,calendar_group,status,all_day_date,start_at,due_at)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS work_task_reminders(
         id TEXT PRIMARY KEY, task_id INTEGER NOT NULL, trigger_at TEXT NOT NULL,
         reminder_minutes INTEGER NOT NULL, acknowledged_at TEXT)""")
@@ -95,6 +112,71 @@ def migrate(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS work_task_assignment_keys(
         supervisor TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL,
         task_id INTEGER NOT NULL, PRIMARY KEY(supervisor,key))""")
+    # Minimal local task evidence. Baseline records existing *observed* state
+    # at migration time; never replay guessed earlier deadlines or completions.
+    conn.execute("""CREATE TABLE IF NOT EXISTS work_task_events(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL,
+        recorded_at TEXT NOT NULL, kind TEXT NOT NULL, before_json TEXT, after_json TEXT)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS work_task_events_time
+        ON work_task_events(recorded_at,id)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS work_task_events_task
+        ON work_task_events(task_id,id)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS work_task_event_meta(
+        key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+    if not conn.execute("SELECT 1 FROM work_task_event_meta WHERE key='tracking_started_at'").fetchone():
+        stamp=iso(now or datetime.now(timezone.utc))
+        conn.execute("INSERT INTO work_task_event_meta(key,value) VALUES('tracking_started_at',?)",(stamp,))
+        for row in conn.execute("SELECT * FROM work_tasks WHERE agent=? ORDER BY id",(ATTENDANT,)):
+            record_event(conn,"observed",None,row,stamp)
+
+
+def _event_state(row):
+    if row is None:
+        return None
+    item=dict(row)
+    result={k:item.get(k,EVIDENCE_DEFAULTS.get(k)) for k in EVENT_FIELDS}
+    checklist=decode(item.get("checklist_json"))
+    result["checklist_count"]=len(checklist)
+    result["checklist_done"]=sum(isinstance(x,dict) and x.get("done") is True for x in checklist)
+    return result
+
+
+def record_event(conn,kind,before,after,stamp):
+    """Record actual own-task evidence only, without titles, notes or links."""
+    row=dict(after if after is not None else before)
+    if row.get("agent")!=ATTENDANT:
+        return
+    old,new=_event_state(before),_event_state(after)
+    if kind=="updated" and old==new:
+        return
+    conn.execute("""INSERT INTO work_task_events(task_id,recorded_at,kind,before_json,after_json)
+        VALUES(?,?,?,?,?)""",(row["id"],stamp,kind,encode(old) if old is not None else None,
+                                 encode(new) if new is not None else None))
+
+
+def completion_evidence(old,status,data,stamp):
+    """Snapshot pre-transition schedule on explicit new completion only."""
+    supplied="actual_minutes" in data
+    actual=data.get("actual_minutes")
+    if supplied and actual is not None and (type(actual) is not int or not 0<=actual<=10080):
+        raise ValueError("Фактическое время должно быть целым числом от 0 до 10080 минут")
+    if status!="done":
+        if supplied and actual is not None:
+            raise ValueError("Фактическое время можно указать только для выполненной задачи")
+        # A reopened/cancelled row no longer describes its prior completion.
+        # The event ledger retains that previous observed evidence.
+        return {k:EVIDENCE_DEFAULTS[k] for k in COMPLETION_FIELDS}
+    if old["status"]=="done":
+        # Later edits and explicit actual time never rewrite original plan.
+        result={k:old.get(k,EVIDENCE_DEFAULTS[k]) for k in COMPLETION_FIELDS}
+        if supplied:
+            result["actual_minutes"]=actual
+        return result
+    return {"actual_minutes":actual if supplied else None,"completion_verified":1,
+            "completed_due_at":old.get("due_at"),"completed_all_day_date":old.get("all_day_date"),
+            "completed_start_at":old.get("start_at"),"completed_planned_minutes":old.get("duration_minutes"),
+            "completed_category":old.get("category"),"completed_calendar_group":old.get("calendar_group","personal"),
+            "completion_recorded_at":stamp}
 
 
 def metadata(conn,data,row,*,text_validator,date_validator,url_validator,allow_docs=True):
@@ -123,6 +205,10 @@ def metadata(conn,data,row,*,text_validator,date_validator,url_validator,allow_d
     if category not in CATEGORIES:
         raise ValueError("Неизвестная категория")
     result["category"]=category
+    group=data.get("calendar_group",old.get("calendar_group","personal"))
+    if group not in CALENDAR_GROUPS:
+        raise ValueError("Неизвестный календарь")
+    result["calendar_group"]=group
     reminders=data.get("reminder_minutes",decode(old.get("reminder_minutes_json")))
     if (not isinstance(reminders,list) or len(reminders)>5 or
         any(type(x) is not int or not 0<=x<=10080 for x in reminders) or len(set(reminders))!=len(reminders)):
@@ -229,6 +315,11 @@ def result_row(row,now,conn=None,private=True):
         for key in ("reminder_minutes","checklist","document_ids","links"):
             item[key]=decode(item.pop(key+"_json",None))
         item.pop("occurrence_modified",None)
+        item["checklist_count"]=len(item["checklist"])
+        item["checklist_done"]=sum(isinstance(x,dict) and x.get("done") is True for x in item["checklist"])
+        item["checklist_percent"]=(round(100*item["checklist_done"]/item["checklist_count"])
+                                   if item["checklist_count"] else None)
+        item["completion_verified"]=bool(item.get("completion_verified"))
         active=False
         if conn is not None and item.get("series_id"):
             series=conn.execute("SELECT active,until_date FROM work_task_series WHERE id=?",(item["series_id"],)).fetchone()
@@ -264,7 +355,7 @@ def start_series(conn,task_id,row,stamp):
         raise ValueError("Нужна дата повторения")
     series=str(uuid.uuid4())
     template={k:row[k] for k in ("title","note","priority","category","reminder_minutes_json",
-        "checklist_json","document_ids_json","links_json","duration_minutes","assigned_by","assigned_at")}
+        "checklist_json","document_ids_json","links_json","duration_minutes","assigned_by","assigned_at","calendar_group")}
     # Each new occurrence begins with a fresh checklist.
     template["checklist_json"]=encode([dict(x,done=False) for x in decode(template["checklist_json"])])
     conn.execute("""INSERT INTO work_task_series(id,anchor_date,anchor_start,anchor_due,anchor_all_day,
@@ -314,7 +405,8 @@ def expand_series(conn,horizon,now,only_series=None):
                     "due_at":due,"priority":template["priority"],"status":"open","created_at":stamp,
                     "updated_at":stamp,"assigned_by":template["assigned_by"],"assigned_at":template["assigned_at"],
                     "all_day_date":all_day,"start_at":start,"duration_minutes":template["duration_minutes"],
-                    "category":template["category"],"reminder_minutes_json":template["reminder_minutes_json"],
+                    "category":template["category"],"calendar_group":template.get("calendar_group","personal"),
+                    "reminder_minutes_json":template["reminder_minutes_json"],
                     "checklist_json":template["checklist_json"],"document_ids_json":template["document_ids_json"],
                     "links_json":template["links_json"],"repeat":series["frequency"],"repeat_until":series["until_date"],
                     "series_id":series["id"],"occurrence_key":day.isoformat()}
@@ -323,6 +415,8 @@ def expand_series(conn,horizon,now,only_series=None):
                                 ",".join("?" for _ in cols)+")",[params[k] for k in cols])
             if cursor.rowcount:
                 rebuild_reminders(conn,cursor.lastrowid,params)
+                record_event(conn,"recurrence_created",None,
+                             conn.execute("SELECT * FROM work_tasks WHERE id=?",(cursor.lastrowid,)).fetchone(),stamp)
             index+=1
             total+=1
             count+=1
@@ -339,10 +433,16 @@ def stop_series(conn,row,now):
     # changed independently by the owner. Cancel only untouched future opens.
     conn.execute("UPDATE work_task_series SET active=0 WHERE id=?",(series,))
     today=now.astimezone(LOCAL).date().isoformat()
-    cursor=conn.execute("""UPDATE work_tasks SET status='cancelled',updated_at=?
-                    WHERE agent=? AND series_id=? AND status='open' AND occurrence_modified=0
-                    AND occurrence_key>? AND id<>?""",
-                    (iso(now),ATTENDANT,series,today,row["id"]))
+    where="""agent=? AND series_id=? AND status='open' AND occurrence_modified=0
+             AND occurrence_key>? AND id<>?"""
+    args=(ATTENDANT,series,today,row["id"])
+    previous=conn.execute(f"SELECT * FROM work_tasks WHERE {where}",args).fetchall()
+    stamp=iso(now)
+    cursor=conn.execute(f"UPDATE work_tasks SET status='cancelled',updated_at=? WHERE {where}",
+                        (stamp,*args))
+    for before in previous:
+        after=conn.execute("SELECT * FROM work_tasks WHERE id=?",(before["id"],)).fetchone()
+        record_event(conn,"recurrence_stopped",before,after,stamp)
     return {"series_id":series,"series_active":False,"cancelled_count":cursor.rowcount}
 
 
@@ -384,4 +484,12 @@ def assignment_key(value):
 
 
 def assignment_hash(values):
+    # Legacy assignment requests had no calendar_group; default personal is
+    # semantically identical and must retain the original retry fingerprint.
+    values=dict(values)
+    metadata=values.get("metadata")
+    if isinstance(metadata,dict) and metadata.get("calendar_group")=="personal":
+        metadata=dict(metadata)
+        metadata.pop("calendar_group")
+        values["metadata"]=metadata
     return hashlib.sha256(encode(values).encode("utf-8")).hexdigest()

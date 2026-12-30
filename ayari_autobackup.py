@@ -21,6 +21,7 @@ USER_TABLES = (
     "aureiya_memory_records", "aureiya_memory_lessons", "work_documents",
     "work_tasks", "work_task_trash", "work_task_series", "work_task_reminders", "work_task_assignment_keys",
     "work_findings", "aureiya_time_corrections", "aureiya_time_capture", "aureiya_reports", "aureiya_memory_shares",
+    "aureiya_personal_weekly", "aureiya_personal_overrides", "aureiya_personal_leaves", "work_task_events",
 )
 _TABLE = "aureiya_daily_backup"
 _ERROR = "Автоматическая копия не создана. Проверьте доступ к локальной базе; доступен ручной запуск."

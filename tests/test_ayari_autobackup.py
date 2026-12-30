@@ -65,6 +65,13 @@ class AutoBackupTests(unittest.TestCase):
         self.now -= timedelta(days=1)
         self.assertFalse(self.runner().tick())
 
+    def test_only_personal_schedule_warrants_backup(self):
+        weekly={str(i):([{"start":"09:00","end":"17:00"}] if i<5 else []) for i in range(7)}
+        self.app.route("/api/ayari/action",{"agent":"attendant","action":"schedule_weekly","weekly":weekly})
+        runner=self.runner();self.assertTrue(runner.tick())
+        with closing(sqlite3.connect(self.dir/runner.status()["last_success"]["name"])) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM aureiya_personal_weekly").fetchone()[0],1)
+
     def test_only_trashed_personal_task_still_warrants_backup(self):
         task=self.app.tools.action("attendant","task_add",{"title":"Only in trash"})
         self.app.tools.action("attendant","task_delete",{"id":task["id"]})

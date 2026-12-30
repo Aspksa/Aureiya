@@ -9,6 +9,15 @@ let attendantShowAll=false;
 let attendantTaskPage=0;
 let attendantCalendarVersion=0;
 let attendantCalendarMode="month";
+let ayariCalendarGroup="all";
+const ayariCalendarGroups=[["personal","Личное"],["work","Работа"],["family","Семья"]];
+function ayariGroupLabel(group){return ayariCalendarGroups.find(x=>x[0]===group)?.[1]||"Личное"}
+function ayariGroupMatch(t){return ayariCalendarGroup==="all"||(t.calendar_group||"personal")===ayariCalendarGroup}
+function ayariCalendarControls(selected,includeSchedule=true){
+ const bar=e("div","ayari-calendar-controls"),groups=e("div","ayari-calendar-groups");groups.setAttribute("role","group");groups.setAttribute("aria-label","Календари Аяри");
+ for(const [id,title] of [["all","Все календари"],...ayariCalendarGroups]){const b=button(title,()=>{ayariCalendarGroup=id;attendantTaskPage=0;renderAttendantStudio();document.querySelector('[data-calendar-group="'+id+'"]')?.focus()},"ayari-calendar-group group-"+id+(ayariCalendarGroup===id?" active":""));b.dataset.calendarGroup=id;b.setAttribute("aria-pressed",String(ayariCalendarGroup===id));groups.append(b)}
+ bar.append(groups);if(includeSchedule)bar.append(ayariScheduleControl(selected));return bar
+}
 let attendantWorkspaceTab="calendar";
 const attendantWorkspaceTabs=[["calendar","Календарь"],["tasks","Дела"],["plan","Планирование"],["docs","Документы"]];
 let attendantAgendaSection="day";
@@ -64,6 +73,7 @@ function attendantTaskDialog(t=null,assign=false,presetDate="",presetTime=""){
  const parseButton=button("Распознать",async()=>{parseButton.disabled=true;try{const parsed=await api("/api/ayari/action",{agent:"attendant",action:"parse",text:parseInput.value,offset_minutes:600});
  if(parsed.kind==="date"||!parsed.time){allDay.input.checked=true;allDate.value=parsed.date;toggleSchedule()}else{allDay.input.checked=false;if(useSplit){dateField.value=parsed.date;timeField.value=parsed.time}else due.value=parsed.date+"T"+parsed.time;toggleSchedule()}parseStatus.textContent="Распознано: "+parsed.date+(parsed.time?" · "+parsed.time:" · весь день")+"; проверь перед сохранением."}catch(err){parseStatus.textContent=err.message}finally{parseButton.disabled=false}},"secondary");
  const parser=append(e("div","attendant-date-parser"),append(e("div","search-row"),parseInput,parseButton),parseStatus);parseInput.setAttribute("aria-label","Распознать дату из фразы");
+ const calendarGroup=select(ayariCalendarGroups,t?.calendar_group||(ayariCalendarGroup==="all"?"personal":ayariCalendarGroup));calendarGroup.setAttribute("aria-label","Календарь");
  const category=select(attendantCategoryEntries(),t?.category||"none");category.setAttribute("aria-label","Категория");
  const duration=input("number",t?.duration_minutes||"","Не указано");duration.min="1";duration.max="10080";duration.step="1";duration.setAttribute("aria-label","Длительность, мин");
  const repeat=select([["none","Без повторения"],["daily","Каждый день"],["weekly","Каждую неделю"],["monthly","Каждый месяц"]],t?.repeat||"none");repeat.setAttribute("aria-label","Повторение");
@@ -91,7 +101,7 @@ function attendantTaskDialog(t=null,assign=false,presetDate="",presetTime=""){
  links.setAttribute("aria-label","Ссылки");settings.append(field("Ссылки",links,"По одной HTTP(S)-ссылке на строку. Не загружаются автоматически."));
  function toggleSchedule(){timedGroup.hidden=allDay.input.checked;allGroup.hidden=!allDay.input.checked;duration.disabled=allDay.input.checked;if(allDay.input.checked&&!allDate.value)allDate.value=dateField.value||due.value.slice(0,10)||presetDate;}
  toggleSchedule();allDay.input.addEventListener("change",toggleSchedule);
- const fields=[field("Название поручения",title),field("Описание задачи",note),allDay.node,timedGroup,allGroup,field("Приоритет",priority),settings];
+ const fields=[field("Название поручения",title),field("Описание задачи",note),field("Календарь",calendarGroup),allDay.node,timedGroup,allGroup,field("Приоритет",priority),settings];
  const caption=assign?"Поручить Аяри":t?"Сохранить":"Добавить";
  if(assign)fields.unshift(e("p","field-hint","Поручение появится в списке Аяри. Это локальная запись, а не автоматическое выполнение или вызов модели."));
  if(t?.series_id){repeat.disabled=true;until.disabled=true;}
@@ -107,7 +117,7 @@ function attendantTaskDialog(t=null,assign=false,presetDate="",presetTime=""){
   const items=checklistEntries.filter(x=>x.text.value.trim()).map(x=>({text:x.text.value.trim(),done:x.checked.checked}));
   const linked=docChecks.filter(x=>x.input.checked).map(x=>x.id);
   const urlLinks=links.value.split("\n").map(x=>x.trim()).filter(Boolean).map(x=>{const parts=x.split("|");const url=parts.length>1?parts.slice(1).join("|").trim():parts[0];return {title:parts.length>1?parts[0].trim():url,url}});
-  const payload={action:assign?"task_assign":t?"task_update":"task_add",...(t?{id:t.id}:{}),title:title.value.trim(),note:note.value.trim(),priority:priority.value,category:category.value,all_day_date:allDay.input.checked?allDate.value:null,due_at:allDay.input.checked||mins?null:attendantISO(dueValue)||null,start_at:allDay.input.checked||!mins?null:attendantISO(dueValue),duration_minutes:allDay.input.checked?null:mins,reminder_minutes:reminderValues,checklist:items,repeat:repeat.value,repeat_until:repeat.value==="none"?null:until.value||null,links:urlLinks,...(!assign?{document_ids:linked}:{})};
+  const payload={action:assign?"task_assign":t?"task_update":"task_add",...(t?{id:t.id}:{}),title:title.value.trim(),note:note.value.trim(),priority:priority.value,category:category.value,calendar_group:calendarGroup.value,all_day_date:allDay.input.checked?allDate.value:null,due_at:allDay.input.checked||mins?null:attendantISO(dueValue)||null,start_at:allDay.input.checked||!mins?null:attendantISO(dueValue),duration_minutes:allDay.input.checked?null:mins,reminder_minutes:reminderValues,checklist:items,repeat:repeat.value,repeat_until:repeat.value==="none"?null:until.value||null,links:urlLinks,...(!assign?{document_ids:linked}:{})};
   if(t?.series_id){delete payload.repeat;delete payload.repeat_until;}
   attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";
   const result=await attendantTaskMutation("/api/tools/action",payload,assign?"Поручение передано Аяри.":t?"Изменения сохранены.":"Поручение сохранено.");
@@ -124,13 +134,17 @@ function attendantTaskDetail(t){
  append(host,append(e("div","attendant-detail-meta"),attendantBadge(t),e("span","",attendantTaskDue(t)),e("span","","Приоритет: "+(attendantPriorities[t.priority]||"Обычный"))));
  if(attendantAssignedBy(t))host.append(e("p","attendant-origin","Поручение от "+attendantFrom(attendantAssignedBy(t))));
  host.append(e("div","attendant-detail-body",t.note||"Без дополнительного описания."),attendantTaskExtras(t));
+ const actual=input("number",t.actual_minutes??"","Не указано");actual.min="0";actual.max="10080";actual.step="1";actual.setAttribute("aria-label","Фактическое время, мин");
+ const progress=ayariTaskProgress(t);if(progress)host.append(progress);
+ const timeCard=e("div","ayari-actual-card");timeCard.append(e("h4","","Учёт времени"),e("p","fine",t.completion_verified?"План на момент завершения: "+(t.completed_planned_minutes==null?"не задан":ayariMinutes(t.completed_planned_minutes)):(t.duration_minutes==null?"Плановая длительность не задана":"План: "+ayariMinutes(t.duration_minutes))));
+ if(attendantOpen(t)||t.status==="done"){timeCard.append(field("Фактическое время, мин",actual,"Необязательно. Укажи только реально затраченное время; 0 тоже допустимо."));host.append(timeCard)}
  const actions=e("div","form-actions");
  const update=async(statusValue)=>{
-  try{attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";await attendantTaskMutation("/api/tools/action",{action:"task_update",id:t.id,status:statusValue},"Статус обновлён.");closeModal()}catch(err){host.append(e("p","field-hint",err.message))}
+  try{if(actual.value!==""&&(!Number.isInteger(Number(actual.value))||Number(actual.value)<0||Number(actual.value)>10080))throw Error("Фактическое время — от 0 до 10080 целых минут.");attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";await attendantTaskMutation("/api/tools/action",{action:"task_update",id:t.id,status:statusValue,...(statusValue==="done"?{actual_minutes:actual.value===""?null:Number(actual.value)}:{})},"Статус обновлён.");closeModal()}catch(err){host.append(e("p","field-hint",err.message))}
  };
  if(t.status==="open")actions.append(button("В работу",()=>update("in_progress"),"secondary"));
  if(attendantOpen(t))actions.append(button("Выполнено",()=>update("done"),"primary"));
- if(t.status==="done"||t.status==="cancelled")actions.append(button("Открыть снова",()=>update("open"),"secondary"));
+ if(t.status==="done"){actions.append(button("Сохранить фактическое время",()=>update("done"),"secondary"));}if(t.status==="done"||t.status==="cancelled")actions.append(button("Открыть снова",()=>update("open"),"secondary"));
  host.append(actions);
  const more=e("details","attendant-task-more");
  more.append(e("summary","","Управление поручением"));
@@ -143,14 +157,15 @@ function attendantTaskDetail(t){
 function attendantTaskRow(t,{supervisor=false}={}){
  const b=button("",()=>supervisor?attendantSupervisorDetail(t):attendantTaskDetail(t),"attendant-task-row");
  b.dataset.taskId=t.id;
- if(!supervisor){b.classList.add(attendantCategoryClass(t.category));attendantDragSource(b,t)}
+ if(!supervisor){b.classList.add(attendantCategoryClass(t.category),"group-"+(t.calendar_group||"personal"));attendantDragSource(b,t)}
  const icon=e("span","attendant-task-indicator "+(t.overdue&&attendantOpen(t)?"late":t.status||""));
  icon.setAttribute("aria-hidden","true");icon.textContent=t.status==="done"?"✓":t.status==="cancelled"?"×":"";
  const title=e("strong","attendant-task-title",t.title||"Поручение");
  const info=append(e("span","attendant-task-inf"),e("span","",attendantTaskDue(t)),e("span","","· "+(attendantPriorities[t.priority]||"Обычный")));
- if(!supervisor){const summary=attendantTaskMeta(t);if(summary)info.append(e("span","attendant-task-extra","· "+summary));}
+ if(!supervisor){const summary=attendantTaskMeta(t);if(summary)info.append(e("span","attendant-task-extra","· "+summary));info.append(e("span","ayari-group-label group-"+(t.calendar_group||"personal"),ayariGroupLabel(t.calendar_group)));}
  if(!supervisor&&attendantAssignedBy(t))info.append(e("span","attendant-origin","· От "+attendantFrom(attendantAssignedBy(t))));
- b.append(icon,append(e("span","attendant-task-text"),title,info),attendantBadge(t),e("span","attendant-row-chevron","›"));
+ const textBlock=append(e("span","attendant-task-text"),title,info);if(!supervisor){const progress=ayariTaskProgress(t,true);if(progress)textBlock.append(progress)}
+ b.append(icon,textBlock,attendantBadge(t),e("span","attendant-row-chevron","›"));
  return b;
 }
 function attendantSupervisorDetail(t){
@@ -193,7 +208,7 @@ function attendantSetDate(key,mode=attendantCalendarMode){
 function attendantCalendarRequest(){
  const key=attendantSelectedDate;
  const date=attendantKeyDate(key);
- const base={agent:"attendant",offset_minutes:ATTENDANT_TZ_MINUTES};
+ const base={agent:"attendant",offset_minutes:ATTENDANT_TZ_MINUTES,calendar_group:ayariCalendarGroup};
  if(attendantCalendarMode==="year")return {...base,action:"calendar_year",year:date.getUTCFullYear()};
  if(attendantCalendarMode==="week"||attendantCalendarMode==="day")return {...base,action:"calendar",start_date:attendantWeekStart(key)};
  return {...base,action:"calendar_month",year:date.getUTCFullYear(),month:date.getUTCMonth()+1}
@@ -210,6 +225,7 @@ function renderAttendantStudio(){
   attendantCalendarCache.set(cacheKey,calendar);
   while(attendantCalendarCache.size>5)attendantCalendarCache.delete(attendantCalendarCache.keys().next().value);
   if(attendantDragTask){attendantPendingDragRefresh=true;return}
+  if(ayariDurationEditActive()){ayariDurationRefreshPending=true;return}
   drawAttendantStudio(calendar,false);
  }).catch(err=>{
   if(current!==attendantCalendarVersion||currentAgent!=="attendant"||currentTab!=="tools")return;
@@ -279,6 +295,7 @@ function attendantDayCell(key,selected,today,remote,tasks,opts={}){
   const count=e("span","attendant-day-count",active?active+" открыто":total+" дел");count.title=total+" поручений всего";btn.append(count)
  }else btn.append(e("span","attendant-day-count",""));
  if(!opts.outside&&dayTasks.length){
+  if(ayariCalendarGroup==="all"){const groupDots=e("span","ayari-day-group-dots");for(const group of [...new Set(dayTasks.map(t=>t.calendar_group||"personal"))]){const dot=e("i","ayari-group-dot group-"+group);dot.title=ayariGroupLabel(group);dot.setAttribute("aria-label",ayariGroupLabel(group));groupDots.append(dot)}head.append(groupDots)}
   const colors=e("span","ayari-day-colors"),counts=new Map();
   for(const t of dayTasks){const category=t.category||"none";counts.set(category,(counts.get(category)||0)+1)}
   for(const [category,n] of [...counts].slice(0,2)){
@@ -362,11 +379,11 @@ function attendantBuildAgenda(tasks,data,remote,selected){
  return agenda
 }
 function drawAttendantStudio(data,loading){
- const host=$("tools-panel"),tasks=rows(work().tasks),today=attendantToday(),selected=attendantSelectedDate;
+ const host=$("tools-panel"),tasks=rows(work().tasks).filter(ayariGroupMatch),today=attendantToday(),selected=attendantSelectedDate;
  const mode=attendantCalendarMode,remote=attendantDayMap(data),year=Number(selected.slice(0,4)),open=tasks.filter(attendantOpen);
  const head=append(e("div","attendant-heading ayari-workspace-heading"),e("h3","sr-only","Календарь Аяри"),attendantWorkspaceNav(),ayariThemeControl(),button("+ Поручение",()=>attendantTaskDialog(),"primary ayari-new-task"));
  const stats=e("div","attendant-stats");
- for(const [label,count,cls] of [["Открытые дела",open.length,"open"],["Сегодня",open.filter(t=>attendantTaskDate(t)===today).length,"today"],["Просрочено",data?.overdue_count??open.filter(t=>t.overdue).length,"late"]])stats.append(append(e("div","attendant-stat "+cls),e("i","ayari-stat-dot"),e("span","",label),e("strong","",count)));
+ for(const [label,count,cls] of [["Открытые дела",(ayariCalendarGroup==="all"?work().open_count:work().open_counts_by_calendar?.[ayariCalendarGroup])??open.length,"open"],["Сегодня",remote.get(today)?.active_count??open.filter(t=>attendantTaskDate(t)===today).length,"today"],["Просрочено",data?.overdue_count??open.filter(t=>t.overdue).length,"late"]])stats.append(append(e("div","attendant-stat "+cls),e("i","ayari-stat-dot"),e("span","",label),e("strong","",count)));
  const calendar=e("section","attendant-calendar");
  const headerRow=e("div","attendant-calendar-head");
  const title=e("h4","attendant-calendar-range",attendantPeriodTitle(selected,mode));
@@ -438,10 +455,11 @@ function drawAttendantStudio(data,loading){
  const pending=work().recurrence_pending||data?.recurrence_pending;
  const pendingNote=pending?e("p","attendant-pending-note","Часть будущих повторений ещё не создана локально. Показаны доступные записи; счётчики и свободные окна могут быть неполными."):null;
  if(mode==="year"&&pending)calendar.append(e("p","fine","Годовой счётчик отражает только уже созданные поручения."));
- const focused=document.activeElement?.dataset?.ayariTab;
- host.replaceChildren(head);if(attendantWorkspaceTab==="calendar"||attendantWorkspaceTab==="tasks")host.append(stats);if(pendingNote)host.append(pendingNote);host.append(attendantReminderStrip(tasks,data),panel,notes);
+ const focused=document.activeElement?.dataset?.ayariTab,focusedGroup=document.activeElement?.dataset?.calendarGroup;
+ host.replaceChildren(head);if(attendantWorkspaceTab==="calendar"||attendantWorkspaceTab==="tasks"){if(attendantAgendaSection!=="trash")host.append(ayariCalendarControls(selected,attendantWorkspaceTab==="calendar"));host.append(stats)}if(pendingNote)host.append(pendingNote);host.append(attendantReminderStrip(tasks,data),panel,notes);
  ayariDecorateWorkspace(host,{calendarMode:mode,workspaceTab:attendantWorkspaceTab,selectedDate:selected});
  if(focused)document.querySelector('[data-ayari-tab="'+focused+'"]')?.focus({preventScroll:true});
+ if(focusedGroup)document.querySelector('[data-calendar-group="'+focusedGroup+'"]')?.focus({preventScroll:true});
 }
 
 // Task scheduling, structured local attachments and explicit gestures.
@@ -461,7 +479,7 @@ function attendantTaskMeta(t){
  return parts.join(" · ")
 }
 function attendantTaskExtras(t){
- const host=e("div","attendant-task-extras");
+ const host=e("div","attendant-task-extras"),openedVersion=modalVersion;
  if(t.category&&t.category!=="none")host.append(append(e("p","attendant-extra-line"),e("span","attendant-category-dot "+attendantCategoryClass(t.category)),e("span","",attendantCategoryEntries().find(x=>x[0]===t.category)?.[1]||t.category)));
  if(t.series_id||t.repeat&&t.repeat!=="none"){
   const repeatText=({daily:"Ежедневно",weekly:"Еженедельно",monthly:"Ежемесячно"})[t.repeat]||"Серия";
@@ -474,7 +492,7 @@ function attendantTaskExtras(t){
   for(const [index,item] of t.checklist.entries()){
    const check=checkbox(item.text,item.done);check.node.className="attendant-check-item";check.input.addEventListener("change",async()=>{
     check.input.disabled=true;
-    try{attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";await attendantTaskMutation("/api/tools/action",{action:"task_checklist_toggle",id:t.id,index,done:check.input.checked},"Подзадача обновлена.")}
+    try{attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";const updated=await attendantTaskMutation("/api/tools/action",{action:"task_checklist_toggle",id:t.id,index,done:check.input.checked},"Подзадача обновлена.");if(updated?.id===t.id)Object.assign(t,updated);if(modalVersion===openedVersion&&updated?.id===t.id){const progress=$("modal-content").querySelector(".ayari-check-progress"),next=ayariTaskProgress(updated);if(progress&&next)progress.replaceWith(next);}}
     catch(err){check.input.checked=!check.input.checked;error(err)}
     finally{check.input.disabled=false}
    });host.append(check.node)
@@ -494,7 +512,7 @@ function attendantQuickAdd(){
  const form=e("form","attendant-quick-add"),title=input("text","","Быстро добавить поручение"),submit=e("button","secondary","+");
  title.maxLength=200;title.required=true;title.setAttribute("aria-label","Быстро добавить поручение");submit.type="submit";submit.setAttribute("aria-label","Добавить без срока");
  form.append(title,submit);form.addEventListener("submit",async evt=>{evt.preventDefault();submit.disabled=true;
-  try{const text=title.value.trim();if(!text)throw Error("Укажи название поручения.");attendantAgendaSection="undated";attendantTaskPage=0;attendantCategoryFilter="all";attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";await attendantTaskMutation("/api/tools/action",{action:"task_add",title:text},"Поручение добавлено без срока.")}
+  try{const text=title.value.trim();if(!text)throw Error("Укажи название поручения.");attendantAgendaSection="undated";attendantTaskPage=0;attendantCategoryFilter="all";attendantCalendarCache.clear();attendantPlannerResult=null;attendantPlannerResultKey="";await attendantTaskMutation("/api/tools/action",{action:"task_add",title:text,calendar_group:ayariCalendarGroup==="all"?"personal":ayariCalendarGroup},"Поручение добавлено без срока.")}
   catch(err){error(err)}finally{submit.disabled=false}
  });
  return form
@@ -551,7 +569,7 @@ function attendantTimeline(tasks,data,remote,selected,today){
  const host=e("div","attendant-timeline"),all=e("div","attendant-all-day");
  all.append(e("span","attendant-hour-label","Весь день"));
  const allBox=e("div","attendant-all-day-tasks");
- for(const t of items.filter(x=>x.all_day_date)){const b=button(t.title,()=>attendantTaskDetail(t),"attendant-time-task "+attendantCategoryClass(t.category));b.dataset.taskId=t.id;attendantDragSource(b,t);allBox.append(b)}
+ for(const t of items.filter(x=>x.all_day_date)){const b=button(t.title,()=>attendantTaskDetail(t),"attendant-time-task "+attendantCategoryClass(t.category));b.dataset.taskId=t.id;b.classList.add("ayari-calendar-event","group-"+(t.calendar_group||"personal"));b.title=ayariGroupLabel(t.calendar_group);attendantDragSource(b,t);allBox.append(b)}
  allBox.append(button("+",()=>{attendantTaskDialog(null,false,selected);const ck=[...$("modal-content").querySelectorAll('input[type="checkbox"]')].find(x=>x.parentElement?.textContent.includes("На весь день"));if(ck)ck.click()},"attendant-slot-add"));attendantDropTarget(all,selected,"",true);all.append(allBox);host.append(all);
  const scroll=e("div","attendant-hours");scroll.setAttribute("aria-label","Расписание по часам");
  for(let hour=0;hour<24;hour++){
@@ -559,7 +577,7 @@ function attendantTimeline(tasks,data,remote,selected,today){
   slot.dataset.hour=time;
   const label=e("span","attendant-hour-label",time),content=e("div","attendant-hour-content");
   const hourItems=items.filter(t=>!t.all_day_date&&attendantTimeText(t.start_at||t.due_at).slice(0,2)===time.slice(0,2));
-  for(const t of hourItems){const b=button("",()=>attendantTaskDetail(t),"attendant-time-task "+attendantCategoryClass(t.category)+(t.status==="done"?" done":""));b.dataset.taskId=t.id;b.append(e("small","",attendantTimeText(t.start_at||t.due_at)+(t.start_at&&t.due_at?"–"+attendantTimeText(t.due_at):"")),e("strong","",t.title));attendantDragSource(b,t);content.append(b)}
+  for(const t of hourItems){const b=button("",()=>attendantTaskDetail(t),"attendant-time-task "+attendantCategoryClass(t.category)+(t.status==="done"?" done":""));b.dataset.taskId=t.id;b.classList.add("ayari-calendar-event","group-"+(t.calendar_group||"personal"));b.title=ayariGroupLabel(t.calendar_group);b.append(e("small","",attendantTimeText(t.start_at||t.due_at)+(t.start_at&&t.due_at?"–"+attendantTimeText(t.due_at):"")),e("strong","",t.title));attendantDragSource(b,t);content.append(ayariAttachDayDuration(b,t,selected));}
   const add=button("+",()=>attendantTaskDialog(null,false,selected,time),"attendant-slot-add");add.setAttribute("aria-label","Добавить поручение в "+time);content.append(add);
   slot.append(label,content);attendantDropTarget(slot,selected,time);scroll.append(slot)
  }
@@ -598,7 +616,7 @@ async function attendantHistory(list,agenda,page){
  const version=attendantCalendarVersion;
  list.replaceChildren(e("p","fine","Загрузка истории…"));
  try{
-  const result=await api("/api/tools/action",{agent:"attendant",action:"task_history",limit:ATTENDANT_PAGE_SIZE,offset:page*ATTENDANT_PAGE_SIZE});
+  const result=await api("/api/tools/action",{agent:"attendant",action:"task_history",limit:ATTENDANT_PAGE_SIZE,offset:page*ATTENDANT_PAGE_SIZE,calendar_group:ayariCalendarGroup});
   if(version!==attendantCalendarVersion||currentAgent!=="attendant"||attendantAgendaSection!=="done"||!list.isConnected)return;
   let tasks=rows(result.tasks);if(attendantCategoryFilter!=="all")tasks=tasks.filter(t=>(t.category||"none")===attendantCategoryFilter);
   list.replaceChildren();
@@ -704,6 +722,7 @@ function attendantRenderPlanner(host,action,result){
  }else if(action==="conflicts"){attendantPlannerSection(host,"Конфликты",result.conflicts,attendantConflictCard,result.truncated||work().recurrence_pending?"Нет подтверждённых конфликтов в доступной части данных; проверка неполная.":"Пересечения сохранённых интервалов не найдены.")}
  else if(action==="slots"){attendantPlannerSection(host,"Свободные окна",result.slots,attendantSlotCard,result.truncated||work().recurrence_pending?"Свободные окна не подтверждены: проверка неполная.":"Нет подходящего свободного окна.")}
  else if(action==="analytics")ayariRenderAnalytics(host,result);
+ else if(action==="insights_report")ayariRenderInsights(host,result);
  else if(action==="queue")ayariRenderQueue(host,result);
  else if(action==="priorities"){attendantPlannerSection(host,"Приоритеты",result.tasks,attendantPlannerTask,"Нет активных поручений.")}
  else if(action==="workload")attendantRenderWorkload(host,result);
@@ -726,11 +745,12 @@ function attendantPlannerPanel(selected,loading=false,standalone=false){
  const inner=e("div","attendant-planner-body"),controls=e("div","attendant-planner-controls"),resultHost=e("div","attendant-planner-result");
  async function run(action,extra={},automatic=false){
   if(action==="analytics")extra={days:ayariAnalyticsDays,...extra};
+  if(action==="insights_report")extra={period:ayariInsightsPeriod,calendar_group:ayariInsightsGroup,...extra};
   const key=selected+"|"+action;
   if(automatic&&attendantPlannerResult&&attendantPlannerResultKey===key){attendantRenderPlanner(resultHost,action,attendantPlannerResult);return}
   const version=++attendantPlannerRequestVersion;attendantPlannerSelection=action;
-  for(const b of controls.querySelectorAll("button[data-plan]"))b.classList.toggle("active",b.dataset.plan===action);
-  analyticsPeriod.hidden=action!=="analytics";
+  for(const b of controls.querySelectorAll("button[data-plan]"))b.classList.toggle("active",b.dataset.plan===action||(b.dataset.plan==="analytics"&&action==="insights_report"));
+  analyticsPeriod.hidden=action!=="analytics"&&action!=="insights_report";insightsGroup.hidden=action!=="insights_report";
   resultHost.replaceChildren(e("p","fine","Локальный расчёт…"));
   try{
    let promise=automatic?attendantPlannerInflight.get(key):null;
@@ -751,8 +771,9 @@ function attendantPlannerPanel(selected,loading=false,standalone=false){
   formDialog("Найти свободные окна",[field("Начало дня · UTC+10",start),field("Конец дня · UTC+10",end),field("Желаемая длительность, мин",mins)],()=>run("slots",{start:start.value,end:end.value,duration_minutes:Number(mins.value)}),"Рассчитать")
  }
  const entries=[["plan","План дня"],["queue","Очередь"],["priorities","Приоритеты"],["slots","Свободные окна"],["conflicts","Конфликты"],["workload","Неделя"],["analytics","Статистика"],["morning","Утро"],["evening","Вечер"],["preferences","Поправки"]];
- for(const [id,title] of entries){const b=button(title,id==="slots"?askSlots:()=>run(id),"attendant-plan-tab"+(attendantPlannerSelection===id?" active":""));b.dataset.plan=id;controls.append(b)}
- const analyticsPeriod=select([["14","14 дней"],["30","30 дней"]],String(ayariAnalyticsDays));analyticsPeriod.setAttribute("aria-label","Период статистики");analyticsPeriod.className="ayari-analytics-period";analyticsPeriod.hidden=attendantPlannerSelection!=="analytics";analyticsPeriod.addEventListener("change",()=>{ayariAnalyticsDays=Number(analyticsPeriod.value);run("analytics",{days:ayariAnalyticsDays})});controls.append(analyticsPeriod);
+ for(const [id,title] of entries){const b=button(title,id==="slots"?askSlots:id==="analytics"?()=>run(ayariStatsView):()=>run(id),"attendant-plan-tab"+(attendantPlannerSelection===id||(id==="analytics"&&attendantPlannerSelection==="insights_report")?" active":""));b.dataset.plan=id;controls.append(b)}
+ const analyticsPeriod=select([["14","14 дней"],["30","30 дней"],["week","Неделя · отчёт"],["month","Месяц · отчёт"],["year","Год · отчёт"]],ayariStatsView==="insights_report"?ayariInsightsPeriod:String(ayariAnalyticsDays));analyticsPeriod.setAttribute("aria-label","Период статистики");analyticsPeriod.className="ayari-analytics-period";analyticsPeriod.hidden=!['analytics','insights_report'].includes(attendantPlannerSelection);analyticsPeriod.addEventListener("change",()=>{if(["14","30"].includes(analyticsPeriod.value)){ayariStatsView="analytics";ayariAnalyticsDays=Number(analyticsPeriod.value);run("analytics",{days:ayariAnalyticsDays})}else{ayariStatsView="insights_report";ayariInsightsPeriod=analyticsPeriod.value;run("insights_report",{period:ayariInsightsPeriod})}});controls.append(analyticsPeriod);
+ const insightsGroup=select([["all","Все календари"],...ayariCalendarGroups,["unknown","Старые · не подтверждено"]],ayariInsightsGroup);insightsGroup.setAttribute("aria-label","Календарь отчёта");insightsGroup.className="ayari-analytics-period";insightsGroup.hidden=attendantPlannerSelection!=="insights_report";insightsGroup.addEventListener("change",()=>{ayariInsightsGroup=insightsGroup.value;run("insights_report",{calendar_group:ayariInsightsGroup})});controls.append(insightsGroup);
  inner.append(controls,e("p","fine","Предложения по известному расписанию. Сроки меняются только после подтверждения."),resultHost);
  if(attendantPlannerResult&&attendantPlannerResultKey===selected+"|"+attendantPlannerSelection)attendantRenderPlanner(resultHost,attendantPlannerSelection,attendantPlannerResult);else resultHost.append(e("p","fine","Выбери инструмент для расчёта."));
  panel.append(inner);

@@ -40,13 +40,13 @@ function ayariRenderQueue(host,result){
 let ayariTrashPage=0;
 function ayariTrashList(){
  const root=e("section","ayari-trash");const list=e("div","ayari-trash-list");const nav=e("div","ayari-trash-nav");
- root.append(append(e("div","ayari-trash-head"),append(e("div"),e("h4","","Корзина"),e("p","fine","Удалённые дела сохранены локально и не участвуют в календаре. Восстанови нужные записи; автоматического удаления нет."))),list,nav);
+ root.append(append(e("div","ayari-trash-head"),append(e("div"),e("h4","","Корзина"),e("p","fine","Удалённые дела из всех календарей сохранены локально и не участвуют в расписании. Автоматического удаления нет."))),list,nav);
  const pageSize=20;
  async function load(){
   list.replaceChildren(e("p","fine","Загрузка корзины…"));nav.replaceChildren();let page=ayariTrashPage;
   try{const response=await api("/api/tools/action",{agent:"attendant",action:"task_trash_list",limit:pageSize,offset:page*pageSize});if(!root.isConnected||currentAgent!=="attendant"||attendantAgendaSection!=="trash"||page!==ayariTrashPage)return;
    list.replaceChildren();const tasks=rows(response.tasks),pages=Math.max(1,Math.ceil((response.total||0)/pageSize));if(page>=pages){ayariTrashPage=pages-1;load();return}
-   for(const t of tasks){const item=e("article","ayari-trash-row"),title=append(e("div"),e("strong","",t.title),e("p","fine","Удалено: "+attendantDueText(t.deleted_at)),e("p","fine",attendantTaskDue(t)));if(t.restore_note)title.append(e("p","fine",t.restore_note));const actions=e("div","inline");
+   for(const t of tasks){const item=e("article","ayari-trash-row"),title=append(e("div"),e("strong","",t.title),e("p","fine","Удалено: "+attendantDueText(t.deleted_at)),e("p","fine",attendantTaskDue(t)+" · "+ayariGroupLabel(t.calendar_group)));if(t.restore_note)title.append(e("p","fine",t.restore_note));const actions=e("div","inline");
     const restore=button("Восстановить",async()=>{restore.disabled=true;try{const result=await attendantTaskMutation("/api/tools/action",{action:"task_trash_restore",id:t.id},"Поручение восстановлено.");if(result?.restore_note)status(result.restore_note)}catch(err){error(err);restore.disabled=false}},"secondary");restore.disabled=t.restore_available===false;
     const purge=button("Удалить навсегда",()=>confirmAction("Удалить окончательно?","Запись «"+t.title+"» будет удалена из корзины без возможности восстановления из приложения.",()=>attendantTaskMutation("/api/tools/action",{action:"task_trash_purge",id:t.id,confirm:true},"Поручение окончательно удалено.")),"danger");actions.append(restore,purge);item.append(title,actions);list.append(item)
    }

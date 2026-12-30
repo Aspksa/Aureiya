@@ -56,14 +56,14 @@ async function openAyariDelegation(original,agent){
   const day=input("date",proposal.date||""),clock=input("time",proposal.time||"");
   title.required=true;title.maxLength=200;note.maxLength=2000;
   day.min="1900-01-01";day.max="2200-12-31";clock.step=60;
-  const priority=select([["low","Низкий"],["normal","Обычный"],["high","Высокий"]],proposal.priority||"normal");
+  const priority=select([["low","Низкий"],["normal","Обычный"],["high","Высокий"]],proposal.priority||"normal"),calendarGroup=select(ayariCalendarGroups,"personal");calendarGroup.setAttribute("aria-label","Календарь");
   const form=e("form");
   form.append(
     e("p","field-hint","От "+role(agent).name+" → Аяри. Это запись в локальном календаре, не вызов модели. Проверь и при необходимости измени поля."),
     field("Название поручения",title),field("Описание задачи",note),
     append(e("div","attendant-form-date"),field("Дата · Владивосток",day),field("Время · UTC+10",clock)),
     e("p","field-hint","Дата без времени — поручение на весь день. Пустая дата и время — без срока."),
-    field("Приоритет",priority)
+    field("Календарь",calendarGroup),field("Приоритет",priority)
   );
   if(proposal.warning)form.append(e("p","field-hint",proposal.warning));
   const submit=formFooter(form,"Поручить Аяри"),message=e("p","field-hint");form.append(message);host.append(form);
@@ -77,7 +77,7 @@ async function openAyariDelegation(original,agent){
    const exactTime=Boolean(day.value&&clock.value);
    const payload={agent,action:"task_assign",title:title.value.trim(),note:note.value.trim(),
       due_at:exactTime?new Date(day.value+"T"+clock.value+":00+10:00").toISOString():"",
-      all_day_date:day.value&&!clock.value?day.value:null,priority:priority.value,assignment_key:proposal.assignment_key};
+      all_day_date:day.value&&!clock.value?day.value:null,calendar_group:calendarGroup.value,priority:priority.value,assignment_key:proposal.assignment_key};
    submit.disabled=true;
    try{
     const result=await api("/api/tools/action",payload);

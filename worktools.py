@@ -129,6 +129,39 @@ def _calendar_month_value(value, today):
     return value
 
 
+def _calendar_group(value):
+    if value not in ("all",*ayari.CALENDAR_GROUPS):
+        raise ValueError("Неизвестный календарь")
+    return value
+
+
+def _check_expected_task(row,data):
+    mismatch="Задача изменилась. Обновите календарь перед переносом"
+    if "expected_status" in data and _status(data["expected_status"])!=row["status"]:
+        raise ValueError(mismatch)
+    if "expected_start_at" in data and _date(data["expected_start_at"])!=row["start_at"]:
+        raise ValueError(mismatch)
+    if "expected_duration_minutes" in data:
+        value=data["expected_duration_minutes"]
+        if value is not None and (type(value) is not int or not 1<=value<=10080):
+            raise ValueError("Неверная прежняя длительность")
+        if value!=row["duration_minutes"]:
+            raise ValueError(mismatch)
+    if "expected_updated_at" in data:
+        value=data["expected_updated_at"]
+        try:
+            if not isinstance(value,str) or len(value)>40:
+                raise ValueError()
+            expected=datetime.fromisoformat(value.replace("Z","+00:00"))
+            current=datetime.fromisoformat(row["updated_at"])
+            if expected.tzinfo is None or expected.utcoffset() is None or current.tzinfo is None:
+                raise ValueError()
+        except (ValueError,TypeError,OverflowError):
+            raise ValueError("Неверная версия задачи") from None
+        if expected.astimezone(timezone.utc)!=current.astimezone(timezone.utc):
+            raise ValueError(mismatch)
+
+
 def _priority(value):
     if value not in PRIORITIES:
         raise ValueError("Неверный приоритет")
@@ -300,7 +333,7 @@ class WorkTools:
                 conn.execute("ALTER TABLE work_tasks ADD COLUMN assigned_at TEXT")
             conn.execute("""CREATE INDEX IF NOT EXISTS work_tasks_assignment
                 ON work_tasks(agent,assigned_by,status,due_at)""")
-            ayari.migrate(conn)
+            ayari.migrate(conn,_now())
             trash.migrate(conn)
 
     @contextmanager
@@ -366,8 +399,15 @@ class WorkTools:
             report_data=bool(documents or tasks or assigned_tasks or findings or any(x["open"] or x["done"] for x in overview))
             notifications,notification_count=ayari.pending_reminders(conn,now) if agent==ATTENDANT else ([],0)
             trash_count=conn.execute("SELECT COUNT(*) FROM work_task_trash").fetchone()[0] if agent==ATTENDANT else 0
+            open_counts_by_calendar={}
+            if agent==ATTENDANT:
+                open_counts_by_calendar={g:0 for g in ayari.CALENDAR_GROUPS}
+                for r in conn.execute("""SELECT calendar_group,COUNT(*) AS count
+                     FROM work_tasks WHERE agent=? AND status IN ('open','in_progress') GROUP BY calendar_group""",(ATTENDANT,)):
+                    open_counts_by_calendar[r["calendar_group"]]=r["count"]
             return {"documents":documents,"tasks":tasks,"assigned_tasks":assigned_tasks,"findings":findings,
-                    "trash_count":trash_count,"notifications":notifications,"notification_count":notification_count,
+                    "trash_count":trash_count,"open_counts_by_calendar":open_counts_by_calendar,
+                    "open_count":sum(open_counts_by_calendar.values()),"notifications":notifications,"notification_count":notification_count,
                     "recurrence_pending":expansion["pending"],
                     "reminders":{"due":due,"overdue":overdue,"count":due+overdue,"offset_minutes":600},
                     "overview":overview,
@@ -395,17 +435,18 @@ class WorkTools:
         if action in ("calendar","calendar_month","calendar_year"):
             self._calendar_access(agent)
             offset=data.get("offset_minutes",600)
+            group=_calendar_group(data.get("calendar_group","all"))
             if action=="calendar":
-                if set(data)-{"action","start_date","offset_minutes"}:
+                if set(data)-{"action","start_date","offset_minutes","calendar_group"}:
                     raise ValueError("Неизвестный параметр календаря")
-                return self.calendar(agent,data.get("start_date"),offset)
+                return self.calendar(agent,data.get("start_date"),offset,group)
             if action=="calendar_month":
-                if set(data)-{"action","year","month","offset_minutes"}:
+                if set(data)-{"action","year","month","offset_minutes","calendar_group"}:
                     raise ValueError("Неизвестный параметр календаря")
-                return self.calendar_month(agent,data.get("year"),data.get("month"),offset)
-            if set(data)-{"action","year","offset_minutes"}:
+                return self.calendar_month(agent,data.get("year"),data.get("month"),offset,group)
+            if set(data)-{"action","year","offset_minutes","calendar_group"}:
                 raise ValueError("Неизвестный параметр календаря")
-            return self.calendar_year(agent,data.get("year"),offset)
+            return self.calendar_year(agent,data.get("year"),offset,group)
         if action in ("task_add","task_update","task_delete","task_assign") and any(
                 k in data for k in ("assigned_by","assigned_at","assignee","target","owner","agent")):
             raise ValueError("Исполнитель и источник поручения задаются системой")
@@ -431,18 +472,22 @@ class WorkTools:
             if action in ("task_history","task_checklist_toggle","recurrence_stop","reminder_ack"):
                 self._calendar_access(agent)
                 if action=="task_history":
-                    if set(data)-{"action","limit","offset"}:
+                    if set(data)-{"action","limit","offset","calendar_group"}:
                         raise ValueError("Неизвестный параметр истории")
                     limit,offset=data.get("limit",50),data.get("offset",0)
                     if type(limit) is not int or not 1<=limit<=100 or type(offset) is not int or not 0<=offset<=1000000:
                         raise ValueError("Неверная страница истории")
+                    group=_calendar_group(data.get("calendar_group","all"))
                     conn.execute("BEGIN")
-                    total=conn.execute("""SELECT COUNT(*) FROM work_tasks WHERE agent=?
-                        AND status IN ('done','cancelled')""",(ATTENDANT,)).fetchone()[0]
-                    rows=conn.execute(f"""SELECT {ayari.FULL_FIELDS} FROM work_tasks WHERE agent=?
-                        AND status IN ('done','cancelled') ORDER BY COALESCE(completed_at,updated_at) DESC,id DESC
-                        LIMIT ? OFFSET ?""",(ATTENDANT,limit,offset)).fetchall()
-                    return {"tasks":[self._task(r,now,conn) for r in rows],"total":total,"limit":limit,"offset":offset}
+                    where="agent=? AND status IN ('done','cancelled')"
+                    args=(ATTENDANT,)
+                    where,args=self._group_filter(where,args,group)
+                    total=conn.execute(f"SELECT COUNT(*) FROM work_tasks WHERE {where}",args).fetchone()[0]
+                    rows=conn.execute(f"""SELECT {ayari.FULL_FIELDS} FROM work_tasks WHERE {where}
+                       ORDER BY COALESCE(completed_at,updated_at) DESC,id DESC LIMIT ? OFFSET ?""",
+                       args+(limit,offset)).fetchall()
+                    return {"tasks":[self._task(r,now,conn) for r in rows],"total":total,"limit":limit,"offset":offset,
+                            "calendar_group":group}
                 if action=="reminder_ack":
                     if set(data)-{"action","notification_id"}:
                         raise ValueError("Неизвестный параметр напоминания")
@@ -461,8 +506,10 @@ class WorkTools:
                     raise ValueError("Неверный пункт чек-листа")
                 checklist[index]["done"]=done
                 conn.execute("""UPDATE work_tasks SET checklist_json=?,updated_at=?,occurrence_modified=1
-                    WHERE id=? AND agent=?""",(ayari.encode(checklist),stamp,item,ATTENDANT))
-                return self._task(self._owned(conn,"work_tasks",ATTENDANT,item),now,conn)
+                    WHERE id=? AND agent=?""",(ayari.encode(checklist),now.astimezone(timezone.utc).isoformat(timespec="microseconds"),item,ATTENDANT))
+                updated=self._owned(conn,"work_tasks",ATTENDANT,item)
+                ayari.record_event(conn,"updated",row,updated,stamp)
+                return self._task(updated,now,conn)
             if action == "document_add":
                 name = _text(data.get("name"),"Имя файла",200)
                 if name in (".","..") or "/" in name or "\\" in name:
@@ -550,7 +597,10 @@ class WorkTools:
                     if row["repeat"]!="none":
                         series=ayari.start_series(conn,item,row,stamp)
                         horizon=ayari.anchor_day(row)+timedelta(days=ayari.EXPANSION_WINDOW)
+                        ayari.record_event(conn,"created",None,self._owned(conn,"work_tasks",owner,item),stamp)
                         ayari.expand_series(conn,horizon,now,series)
+                    else:
+                        ayari.record_event(conn,"created",None,self._owned(conn,"work_tasks",owner,item),stamp)
                 if key:
                     conn.execute("""INSERT INTO work_task_assignment_keys(supervisor,key,request_hash,task_id)
                         VALUES(?,?,?,?)""",(agent,key,digest,item))
@@ -573,20 +623,25 @@ class WorkTools:
                     return {"deleted":item}
                 allowed={"action","id","title","note","due_at","priority","status"}
                 if agent==ATTENDANT:
-                    allowed|=ayari.EXTRA_FIELDS
+                    allowed|=ayari.EXTRA_FIELDS|{"actual_minutes","expected_start_at","expected_duration_minutes","expected_updated_at","expected_status"}
                 if set(data)-allowed:
                     raise ValueError("Неизвестный параметр задачи")
+                if agent==ATTENDANT:
+                    _check_expected_task(row,data)
                 title = _text(data.get("title",row["title"]),"Название",200)
                 note = _text(data.get("note",row["note"]),"Заметка",2000,empty=True)
                 priority = _priority(data.get("priority",row["priority"]))
                 status = _status(data.get("status",row["status"]))
-                completed=(row["completed_at"] or stamp) if status=="done" else None
+                completed=(row["completed_at"] if row["status"]=="done" else stamp) if status=="done" else None
                 old=dict(row)
                 meta=ayari.metadata(conn,data,row,text_validator=_text,date_validator=_date,
                                     url_validator=_safe_url) if agent==ATTENDANT else {}
                 due=meta.get("due_at") if agent==ATTENDANT else _date(data.get("due_at",row["due_at"]))
+                if agent==ATTENDANT:
+                    meta.update(ayari.completion_evidence(old,status,data,stamp))
+                update_stamp=now.astimezone(timezone.utc).isoformat(timespec="microseconds")
                 conn.execute("""UPDATE work_tasks SET title=?,note=?,due_at=?,priority=?,status=?,updated_at=?,completed_at=?
-                    WHERE id=? AND agent=?""",(title,note,due,priority,status,stamp,completed,item,agent))
+                    WHERE id=? AND agent=?""",(title,note,due,priority,status,update_stamp,completed,item,agent))
                 if agent==ATTENDANT:
                     if old.get("series_id") and (any(meta[k]!=old.get(k) for k in meta) or
                         (title,note,priority,status)!=(old["title"],old["note"],old["priority"],old["status"])):
@@ -598,6 +653,7 @@ class WorkTools:
                     if updated["repeat"]!="none" and not updated["series_id"]:
                         series=ayari.start_series(conn,item,updated,stamp)
                         ayari.expand_series(conn,ayari.anchor_day(updated)+timedelta(days=ayari.EXPANSION_WINDOW),now,series)
+                    ayari.record_event(conn,"updated",old,self._owned(conn,"work_tasks",agent,item),stamp)
                 return self._task(self._owned(conn,"work_tasks",agent,item),now,conn)
             if action == "finding_add":
                 title = _text(data.get("title"),"Заголовок",400)
@@ -626,15 +682,22 @@ class WorkTools:
         begin=datetime.combine(start,datetime.min.time(),tzinfo=tz)
         return _iso(begin),_iso(begin+timedelta(days=length))
 
-    def _calendar_filter(self,start,length,tz):
+    @staticmethod
+    def _group_filter(where,args,group):
+        _calendar_group(group)
+        if group!="all":
+            return where+" AND calendar_group=?",tuple(args)+(group,)
+        return where,tuple(args)
+
+    def _calendar_filter(self,start,length,tz,calendar_group="all"):
         begin,end=self._calendar_bounds(start,length,tz)
         where="""agent=? AND ((all_day_date IS NOT NULL AND all_day_date>=? AND all_day_date<?)
                   OR (all_day_date IS NULL AND COALESCE(start_at,due_at)>=? AND COALESCE(start_at,due_at)<?))"""
-        return where,(ATTENDANT,start.isoformat(),(start+timedelta(days=length)).isoformat(),begin,end)
+        return self._group_filter(where,(ATTENDANT,start.isoformat(),(start+timedelta(days=length)).isoformat(),begin,end),calendar_group)
 
-    def _calendar_counts(self,conn,start,length,tz,offset_minutes):
+    def _calendar_counts(self,conn,start,length,tz,offset_minutes,calendar_group="all"):
         # A single scoped aggregate query for the entire requested period.
-        where,args=self._calendar_filter(start,length,tz)
+        where,args=self._calendar_filter(start,length,tz,calendar_group)
         rows=conn.execute(f"""SELECT COALESCE(all_day_date,date(COALESCE(start_at,due_at),?)) AS day,
                    COUNT(*) AS count,SUM(status IN ('open','in_progress')) AS active_count,
                    SUM(status='done') AS done_count,SUM(status='cancelled') AS cancelled_count
@@ -648,11 +711,11 @@ class WorkTools:
         return {"date":key, **counts.get(key,{"count":0,"active_count":0,"done_count":0,"cancelled_count":0}),
                 "production":production_day(day)}
 
-    def _calendar_queues(self,conn,now,details):
-        where="agent=? AND status IN ('open','in_progress')"
+    def _calendar_queues(self,conn,now,details,calendar_group="all"):
+        where,base_args=self._group_filter("agent=? AND status IN ('open','in_progress')",(ATTENDANT,),calendar_group)
         undated_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
-                AND due_at IS NULL AND all_day_date IS NULL""",(ATTENDANT,)).fetchone()[0]
-        args=(ATTENDANT,now.astimezone(ayari.LOCAL).date().isoformat(),_iso(now))
+                AND due_at IS NULL AND all_day_date IS NULL""",base_args).fetchone()[0]
+        args=base_args+(now.astimezone(ayari.LOCAL).date().isoformat(),_iso(now))
         overdue_where="""((all_day_date IS NOT NULL AND all_day_date<?) OR
                           (all_day_date IS NULL AND due_at IS NOT NULL AND due_at<?))"""
         overdue_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
@@ -662,7 +725,7 @@ class WorkTools:
             undated_rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
                     AND due_at IS NULL AND all_day_date IS NULL ORDER BY CASE priority WHEN 'high' THEN 0
                     WHEN 'normal' THEN 1 ELSE 2 END,id DESC LIMIT ?""",
-                    (ATTENDANT,CALENDAR_QUEUE_LIMIT)).fetchall()
+                    base_args+(CALENDAR_QUEUE_LIMIT,)).fetchall()
             overdue_rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
                     AND {overdue_where} ORDER BY COALESCE(all_day_date,due_at),id LIMIT ?""",
                     args+(CALENDAR_QUEUE_LIMIT,)).fetchall()
@@ -671,7 +734,7 @@ class WorkTools:
             result.update(undated=undated,overdue=overdue)
         return result
 
-    def _calendar_range(self,start,length,now,tz,offset_minutes,view,day_limit,total_limit):
+    def _calendar_range(self,start,length,now,tz,offset_minutes,view,day_limit,total_limit,calendar_group="all"):
         days=[]
         remaining=total_limit
         truncated=False
@@ -679,14 +742,14 @@ class WorkTools:
             # One read snapshot keeps aggregate counts and details consistent.
             conn.execute("BEGIN IMMEDIATE")
             expansion=ayari.expand_series(conn,start+timedelta(days=length-1+(offset_minutes<600)),now)
-            counts=self._calendar_counts(conn,start,length,tz,offset_minutes)
+            counts=self._calendar_counts(conn,start,length,tz,offset_minutes,calendar_group)
             for n in range(length):
                 day=start+timedelta(days=n)
                 item=self._calendar_day(day,counts)
                 take=min(day_limit,remaining)
                 rows=[]
                 if take and item["count"]:
-                    where,args=self._calendar_filter(day,1,tz)
+                    where,args=self._calendar_filter(day,1,tz,calendar_group)
                     rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
                         ORDER BY all_day_date IS NULL,COALESCE(start_at,due_at),id LIMIT ?""",args+(take,)).fetchall()
                 item["tasks"]=[self._task(r,now,conn) for r in rows]
@@ -694,13 +757,13 @@ class WorkTools:
                 remaining-=len(rows)
                 truncated=truncated or item["truncated"]
                 days.append(item)
-            queues=self._calendar_queues(conn,now,details=True)
+            queues=self._calendar_queues(conn,now,details=True,calendar_group=calendar_group)
             spanning={}
             if view=="week":
                 begin,_=self._calendar_bounds(start,length,tz)
                 where="""agent=? AND all_day_date IS NULL AND start_at IS NOT NULL
                          AND duration_minutes IS NOT NULL AND start_at<? AND due_at>?"""
-                args=(ATTENDANT,begin,begin)
+                where,args=self._group_filter(where,(ATTENDANT,begin,begin),calendar_group)
                 count=conn.execute(f"SELECT COUNT(*) FROM work_tasks WHERE {where}",args).fetchone()[0]
                 rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
                        ORDER BY start_at,id LIMIT 100""",args).fetchall()
@@ -709,7 +772,7 @@ class WorkTools:
             truncated=(truncated or queues["undated_count"]>len(queues["undated"])
                        or queues["overdue_count"]>len(queues["overdue"]))
         end=start+timedelta(days=length-1)
-        return {"view":view,"start_date":start.isoformat(),"end_date":end.isoformat(),
+        return {"view":view,"calendar_group":calendar_group,"start_date":start.isoformat(),"end_date":end.isoformat(),
                 "offset_minutes":offset_minutes,"today":now.astimezone(tz).date().isoformat(),
                 "days":days,"task_count":sum(d["count"] for d in days),
                 "active_count":sum(d["active_count"] for d in days),
@@ -718,17 +781,19 @@ class WorkTools:
                 "production":production_summary(start,end),**queues,**spanning,"truncated":truncated,
                 "recurrence_pending":expansion["pending"],"note":_CALENDAR_NOTE}
 
-    def calendar(self, agent, start_date=None, offset_minutes=600):
+    def calendar(self, agent, start_date=None, offset_minutes=600, calendar_group="all"):
         self._calendar_access(agent)
+        calendar_group=_calendar_group(calendar_group)
         tz=_offset(offset_minutes)
         now=_now()
         today=now.astimezone(tz).date()
         start=_calendar_start(start_date,today)
         return self._calendar_range(start,7,now,tz,offset_minutes,"week",
-                                    CALENDAR_DAY_LIMIT,CALENDAR_DAY_LIMIT*7)
+                                    CALENDAR_DAY_LIMIT,CALENDAR_DAY_LIMIT*7,calendar_group)
 
-    def calendar_month(self,agent,year=None,month=None,offset_minutes=600):
+    def calendar_month(self,agent,year=None,month=None,offset_minutes=600,calendar_group="all"):
         self._calendar_access(agent)
+        calendar_group=_calendar_group(calendar_group)
         tz=_offset(offset_minutes)
         now=_now()
         today=now.astimezone(tz).date()
@@ -737,14 +802,15 @@ class WorkTools:
         start=date(year,month,1)
         length=_calendar.monthrange(year,month)[1]
         result=self._calendar_range(start,length,now,tz,offset_minutes,"month",
-                                    CALENDAR_MONTH_DAY_LIMIT,CALENDAR_MONTH_TOTAL_LIMIT)
+                                    CALENDAR_MONTH_DAY_LIMIT,CALENDAR_MONTH_TOTAL_LIMIT,calendar_group)
         result.update(year=year,month=month)
         if result["truncated"]:
             result["note"]+=" Часть подробностей скрыта по лимиту; количества полные. Откройте нужную неделю."
         return result
 
-    def calendar_year(self,agent,year=None,offset_minutes=600):
+    def calendar_year(self,agent,year=None,offset_minutes=600,calendar_group="all"):
         self._calendar_access(agent)
+        calendar_group=_calendar_group(calendar_group)
         tz=_offset(offset_minutes)
         now=_now()
         today=now.astimezone(tz).date()
@@ -755,8 +821,8 @@ class WorkTools:
         with self.db() as conn:
             conn.execute("BEGIN IMMEDIATE")
             expansion=ayari.expand_series(conn,start+timedelta(days=length-1+(offset_minutes<600)),now)
-            counts=self._calendar_counts(conn,start,length,tz,offset_minutes)
-            queues=self._calendar_queues(conn,now,details=False)
+            counts=self._calendar_counts(conn,start,length,tz,offset_minutes,calendar_group)
+            queues=self._calendar_queues(conn,now,details=False,calendar_group=calendar_group)
         months=[]
         for month in range(1,13):
             first=date(year,month,1)
@@ -769,7 +835,7 @@ class WorkTools:
                            "done_count":sum(d["done_count"] for d in days),
                            "cancelled_count":sum(d["cancelled_count"] for d in days),
                            "production":production_summary(first,last),"days":days})
-        return {"view":"year","year":year,"start_date":start.isoformat(),"end_date":end.isoformat(),
+        return {"view":"year","calendar_group":calendar_group,"year":year,"start_date":start.isoformat(),"end_date":end.isoformat(),
                 "today":today.isoformat(),"offset_minutes":offset_minutes,"months":months,
                 "task_count":sum(m["task_count"] for m in months),
                 "active_count":sum(m["active_count"] for m in months),
