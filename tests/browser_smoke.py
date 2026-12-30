@@ -9,12 +9,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from server import create_server
 
 def main():
-    calls=[]
+    calls=[];models=[];catalog_fail=[False]
     def mock(key,model,messages):
-        calls.append(messages)
+        calls.append(messages);models.append(model)
         return "Проверка: ответ от выбранной личности."
     with tempfile.TemporaryDirectory() as tmp:
         def catalog(key):
+            if catalog_fail[0]:raise ValueError("HTTP 503")
             return {"data":[
                 {"id":"demo/free","metadata":{"type":"LLM","prompt_tokens_cost":0,"generated_tokens_cost":0,"is_billable":False}},
                 {"id":"demo/paid","metadata":{"type":"LLM","prompt_tokens_cost":1,"generated_tokens_cost":2,"is_billable":True}},
@@ -39,14 +40,14 @@ def main():
                 page.locator("#settings").click()
                 expect(page.locator(".catalog-list option[value='demo/free']")).to_have_count(1)
                 expect(page.locator(".catalog-list option[value='demo/paid']")).to_have_count(0)
-                page.get_by_text("Только подтверждённо бесплатные",exact=True).click()
+                page.get_by_text("Только бесплатные и Preview по тарифу",exact=True).click()
                 expect(page.locator(".catalog-list option[value='demo/paid']")).to_have_count(1)
                 expect(page.locator(".catalog-list option[value='demo/embedding']")).to_be_disabled()
                 page.locator(".catalog-list").select_option("demo/paid")
                 page.locator("#modal button[type=submit]").click()
                 expect(page.locator("#modal")).to_be_visible()
                 expect(page.locator("#modal")).to_contain_text("явно разреши")
-                page.get_by_text("Только подтверждённо бесплатные",exact=True).click()
+                page.get_by_text("Только бесплатные и Preview по тарифу",exact=True).click()
                 page.locator(".catalog-list").select_option("demo/free")
                 page.locator("#modal input[type=password]").fill("synthetic-key")
                 page.get_by_role("button",name="Загрузить модели",exact=True).click()
@@ -108,6 +109,26 @@ def main():
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"),width
                 page.reload()
                 expect(page.locator("#messages")).to_contain_text("Сравните решения")
+                # Regression: public Preview is selectable even if API catalog fails.
+                catalog_fail[0]=True
+                page.locator("#settings").click()
+                expect(page.locator("#modal")).to_contain_text("Preview по тарифу: 1")
+                page.locator(".catalog-list").select_option("GigaChat/GigaChat-4-708B-A41")
+                expect(page.locator("#modal")).to_contain_text("Текущий доступ и цена по API не подтверждены")
+                page.locator("#modal button[type=submit]").click()
+                expect(page.locator("#modal")).to_contain_text("Подтверди актуальный тариф 0 ₽")
+                page.get_by_text("Проверил в Cloud.ru: входные и выходные токены GigaChat Preview стоят 0 ₽",exact=True).click()
+                page.locator("#modal button[type=submit]").click()
+                expect(page.locator("#model-indicator")).to_have_text("GigaChat/GigaChat-4-708B-A41 · Preview")
+                page.locator("#council").uncheck()
+                page.locator("#message").fill("Проверь Preview")
+                page.locator("#send").click()
+                expect(page.locator("#modal-title")).to_have_text("Подтверждение отправки")
+                expect(page.locator("#modal")).to_contain_text("подтверждение владельца")
+                assert len(calls)==4
+                page.get_by_role("button",name="Подтвердить",exact=True).click()
+                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
+                assert len(calls)==5 and models[-1]=="GigaChat/GigaChat-4-708B-A41"
                 assert not errors,errors
                 browser.close()
         finally:

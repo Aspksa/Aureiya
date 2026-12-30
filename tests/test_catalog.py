@@ -25,7 +25,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(rows[0]["id"],FREE)
         self.assertEqual(by[FREE]["price"],"free")
         self.assertEqual(by[PAID]["price"],"paid")
-        for model in ["unknown/missing","unknown/conflict","unknown/boolean","unknown/nan"]:
+        self.assertEqual(by["unknown/conflict"]["price"],"free")
+        for model in ["unknown/missing","unknown/boolean","unknown/nan"]:
             self.assertEqual(by[model]["price"],"unknown")
         self.assertFalse(by["embedding/x"]["chat"])
         self.assertFalse(by["auto"]["chat"])
@@ -116,13 +117,13 @@ class CatalogTests(unittest.TestCase):
             c.configure({"key":"test"})
             c.load_catalog()
             c.configure({"model":FREE,"free_only":True})
-            c._catalog_time-=601
+            c._catalog_time-=601;c._catalog_attempt-=601
             p=c.preview("elder",{"text":"Привет"})
             self.assertEqual(len(loads),2)
             self.assertEqual(p["price"],"free")
             self.assertFalse(calls)
             payload[0]=fixture(row(prompt=2,billable=True),row("other/free"))
-            c._catalog_time-=601
+            c._catalog_time-=601;c._catalog_attempt-=601
             with self.assertRaises(ValueError):c.preview("elder",{"text":"Привет"})
             self.assertEqual(c.state("elder")["model"],FREE)
             self.assertFalse(calls)
@@ -141,3 +142,55 @@ class CatalogTests(unittest.TestCase):
             self.assertFalse(state["has_key"])
             self.assertFalse(state["catalog_fresh"])
             self.assertNotIn(b"first-secret",path.read_bytes())
+
+    def test_public_preview_selectable_on_api_failure_with_owner_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider_calls=[]
+            def failed(key):raise ValueError("HTTP 503")
+            c=Conversations(Path(tmp)/"db",provider=lambda *x:provider_calls.append(x) or "ok",catalog_provider=failed)
+            c.configure({"key":"test"})
+            state=c.load_catalog()
+            self.assertFalse(state["fresh"])
+            self.assertEqual(state["free_count"],0)
+            self.assertEqual(state["preview_count"],1)
+            self.assertEqual(state["models"][0]["id"],FREE)
+            self.assertEqual(state["models"][0]["price"],"public_preview")
+            with self.assertRaises(ValueError):c.configure({"model":FREE,"free_only":True})
+            c.configure({"model":FREE,"free_only":True,"preview_confirm":True})
+            p=c.preview("elder",{"text":"Привет"})
+            self.assertEqual(p["price"],"public_preview")
+            self.assertFalse(provider_calls)
+            self.assertEqual(c.send("elder",{"request_id":p["request_id"]})["status"],"complete")
+            self.assertEqual(provider_calls[0][1],FREE)
+            self.assertEqual(len(provider_calls),1)
+            c._preview_confirmed_until=0
+            with self.assertRaises(ValueError):c.preview("elder",{"text":"Привет"})
+
+    def test_preview_fresh_positive_never_overridden(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload=[fixture(row(prompt=None,generated=None,billable=True))]
+            c=Conversations(Path(tmp)/"db",provider=lambda *x:self.fail("must not send"),catalog_provider=lambda k:payload[0])
+            c.configure({"key":"test"})
+            r=c.load_catalog()
+            self.assertEqual(r["preview_count"],1)
+            c.configure({"model":FREE,"free_only":True,"preview_confirm":True})
+            p=c.preview("elder",{"text":"Привет"})
+            payload[0]=fixture(row(prompt=5,generated=0,billable=True))
+            r=c.load_catalog()
+            self.assertEqual(r["preview_count"],0)
+            self.assertEqual(r["models"][0]["price"],"paid")
+            with self.assertRaises(ValueError):c.send("elder",{"request_id":p["request_id"]})
+            with self.assertRaises(ValueError):c.configure({"model":FREE,"free_only":True,"preview_confirm":True})
+            payload[0]=fixture(row("another/model",prompt=1))
+            self.assertEqual(c.load_catalog()["preview_count"],0)
+            with self.assertRaises(ValueError):c.preview("elder",{"text":"Привет"})
+            payload[0]=fixture(row())
+            self.assertEqual(c.load_catalog()["free_count"],1)
+
+    def test_preview_missing_type_and_two_zero_costs(self):
+        item=row(typ="",billable=True)
+        r=parse_catalog(fixture(item))[0]
+        self.assertTrue(r["chat"])
+        self.assertEqual(r["price"],"free")
+        del item["metadata"]["is_billable"]
+        self.assertEqual(parse_catalog(fixture(item))[0]["price"],"free")

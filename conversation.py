@@ -15,7 +15,7 @@ import urllib.request
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from model_catalog import fetch_catalog, parse_catalog, format_checked, TTL, DOCS_URL, PRICING_URL
+from model_catalog import fetch_catalog, parse_catalog, format_checked, TTL, DOCS_URL, PRICING_URL, PREVIEW_MODEL, PREVIEW_CHECK_DATE, preview_candidate
 
 ROLES = {
     "empress": {
@@ -114,6 +114,9 @@ class Conversations:
         self._catalog_time = 0
         self._catalog_error = ""
         self._catalog_loading = False
+        self._catalog_attempt = 0
+        self._preview_confirmed_until = 0
+        self._preview_conflict = False
         self._free_only = False
         self._key = os.environ.get("AUREIYA_CLOUD_KEY", "")
         self._model = os.environ.get("AUREIYA_CLOUD_MODEL", "")
@@ -178,19 +181,31 @@ class Conversations:
         return bool(self._catalog_time and not self._catalog_error and 0 <= time.time()-self._catalog_time <= TTL)
 
     def _price(self, model):
-        if not self._catalog_fresh():
+        fresh=self._catalog_fresh()
+        if model==PREVIEW_MODEL and preview_candidate(self._catalog_rows,fresh,self._preview_conflict):
+            return "public_preview"
+        if not fresh:
             return "unverified"
         row = next((r for r in self._catalog_rows if r["id"]==model), None)
         return row["price"] if row else "unverified"
 
+    def _preview_confirmed(self):
+        return 0 < time.time() < self._preview_confirmed_until
+
     def _free_guard(self, model):
-        if self._free_only and self._price(model)!="free":
-            raise ValueError("Free First: обновите каталог и выберите подтверждённо бесплатную модель.")
+        if self._free_only:
+            price=self._price(model)
+            if price=="public_preview" and model==PREVIEW_MODEL and self._preview_confirmed():
+                return
+            if price!="free":
+                if price=="public_preview":
+                    raise ValueError("GigaChat Preview: подтвердите нулевой тариф в настройках модели.")
+                raise ValueError("Free First: обновите каталог и выберите подтверждённо бесплатную модель.")
 
     def _config_state(self):
         return {"model": self._model, "configured": bool(self._key and self._model),
                 "has_key": bool(self._key),"price": self._price(self._model),
-                "free_only": self._free_only, "catalog_checked_at":format_checked(self._catalog_time),
+                "free_only": self._free_only, "preview_confirmed": self._preview_confirmed(), "catalog_checked_at":format_checked(self._catalog_time),
                 "catalog_fresh":self._catalog_fresh()}
 
     def catalog_state(self):
@@ -199,9 +214,15 @@ class Conversations:
             # Stale evidence stays visible as history, never as an active free badge.
             rows=[dict(r, price=r["price"] if fresh else
                        ("router" if r["price"]=="router" else "unknown")) for r in self._catalog_rows]
+            candidate=preview_candidate(self._catalog_rows,fresh,self._preview_conflict)
+            if candidate:
+                rows=[r for r in rows if r["id"]!=PREVIEW_MODEL]
+                rows.insert(0,candidate)
             return {"models":rows,"fresh":fresh,"checked_at":format_checked(self._catalog_time),
                     "error":self._catalog_error,"loading":self._catalog_loading,
                     "free_count":sum(r["chat"] and r["price"]=="free" for r in rows),
+                    "preview_count":int(bool(candidate)),"preview_confirmed":self._preview_confirmed(),
+                    "preview_conflict":self._preview_conflict,
                     "docs_url":DOCS_URL,"pricing_url":PRICING_URL}
 
     def load_catalog(self):
@@ -211,6 +232,7 @@ class Conversations:
             key=self._key
             revision=self._revision
             self._catalog_loading=True
+            self._catalog_attempt=time.time()
         try:
             rows=parse_catalog(self._catalog_provider(key))
             error=""
@@ -226,6 +248,13 @@ class Conversations:
             if rows is None:
                 self._catalog_error=error
             else:
+                current=next((r for r in rows if r["id"]==PREVIEW_MODEL),None)
+                if current:
+                    if current["price"]=="paid" or not current["chat"] or current.get("ambiguous"):
+                        self._preview_conflict=True
+                        self._preview_confirmed_until=0
+                    elif current["price"]=="free":
+                        self._preview_conflict=False
                 self._catalog_rows=rows
                 self._catalog_time=time.time()
                 self._catalog_error=""
@@ -233,7 +262,7 @@ class Conversations:
 
     def configure(self, data):
         data = _object(data)
-        if set(data) - {"model", "key", "free_only"}:
+        if set(data) - {"model", "key", "free_only", "preview_confirm"}:
             raise ValueError("Неизвестная настройка")
         with self._lock:
             model = data.get("model", self._model)
@@ -248,17 +277,31 @@ class Conversations:
             known=next((r for r in self._catalog_rows if r["id"]==model),None) if self._catalog_fresh() and key==self._key else None
             if known and not known["chat"] and "model" in data:
                 raise ValueError("Эта модель не подходит для чата.")
-            if free_only and ("model" in data or "free_only" in data) and (key!=self._key or self._price(model)!="free"):
-                raise ValueError("Сначала загрузите свежий каталог для этого ключа и выберите бесплатную модель.")
+            confirm=data.get("preview_confirm",False)
+            if type(confirm) is not bool:
+                raise ValueError("Некорректное подтверждение Preview")
+            price=self._price(model)
+            if confirm and (model!=PREVIEW_MODEL or price not in ("public_preview","free") or key!=self._key or not free_only):
+                raise ValueError("Подтверждение относится только к GigaChat 4 Preview для текущего ключа.")
+            if free_only and ("model" in data or "free_only" in data):
+                valid=key==self._key and (price=="free" or
+                     (model==PREVIEW_MODEL and price=="public_preview" and
+                      (confirm or (model==self._model and self._preview_confirmed()))))
+                if not valid:
+                    raise ValueError("Выберите бесплатную модель или подтвердите тариф GigaChat Preview.")
             if model != self._model or key != self._key or free_only != self._free_only:
                 if model != self._model or free_only != self._free_only:
                     with self._db() as db:
                         db.execute("INSERT INTO aureiya_model_settings(id,model,free_only) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model,free_only=excluded.free_only", (model,int(free_only)))
                 if key != self._key:
-                    self._catalog_rows=[];self._catalog_time=0;self._catalog_error=""
+                    self._catalog_rows=[];self._catalog_time=0;self._catalog_error="";self._catalog_attempt=0;self._preview_conflict=False
+                if key!=self._key or model!=self._model or not free_only:
+                    self._preview_confirmed_until=0
                 self._model, self._key, self._free_only = model, key, free_only
                 self._revision += 1
                 self._previews.clear()
+            if confirm:
+                self._preview_confirmed_until=time.time()+86400
             return self._config_state()
 
     def _result(self, db, row):
@@ -365,7 +408,7 @@ class Conversations:
         if mode == "council" and (agent != "empress" or not 1 <= len(agents) <= 2):
             raise ValueError("Совет доступен Аурэйе с одной или двумя сёстрами")
         with self._lock:
-            refresh_free=self._free_only and not self._catalog_fresh() and bool(self._key and self._model)
+            refresh_free=self._free_only and not self._catalog_fresh() and bool(self._key and self._model) and (not self._catalog_attempt or time.time()-self._catalog_attempt>=TTL)
         if refresh_free:
             self.load_catalog()  # Read-only GET, no prompt or generation.
         with self._lock:
@@ -414,7 +457,9 @@ class Conversations:
                 "request_id": request_id, "agent":agent, "model":model, "mode":mode,
                 "agents":list(agents), "calls":calls, "call_count":len(calls),
                 "price":price, "free_only":self._free_only,
-                "catalog_checked_at":format_checked(self._catalog_time), "expires_at":now + PREVIEW_TTL
+                "catalog_checked_at":format_checked(self._catalog_time),
+                "public_tariff_date":PREVIEW_CHECK_DATE if price=="public_preview" else None,
+                "expires_at":now + PREVIEW_TTL
             }
             self._previews[request_id] = {
                 **preview, "question":question, "revision":self._revision
@@ -469,7 +514,11 @@ class Conversations:
                 if revision != self._revision:
                     return self._finish(request_id, "cancelled",
                         error="Настройки изменились; оставшиеся вызовы не отправлены")
-                if plan["price"] != self._price(model) or (self._free_only and self._price(model)!="free"):
+                try:
+                    self._free_guard(model)
+                    if plan["price"] != self._price(model):
+                        raise ValueError("Статус стоимости изменился")
+                except ValueError:
                     return self._finish(request_id, "cancelled",
                         error="Статус стоимости изменился; оставшиеся вызовы не отправлены")
             messages = json.loads(json.dumps(call["messages"], ensure_ascii=False))

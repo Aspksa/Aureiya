@@ -11,6 +11,9 @@ DOCS_URL = "https://cloud.ru/docs/foundation-models/ug/topics/api-ref__specs"
 PRICING_URL = "https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models"
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,199}\Z")
 TTL = 600
+PREVIEW_MODEL = "GigaChat/GigaChat-4-708B-A41"
+PREVIEW_CHECK_DATE = "2026-12-30"
+PREVIEW_DOC = "https://cloud.ru/docs/foundation-models/ug/topics/overview__available__models"
 LIMIT = 2 * 1024 * 1024
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -90,12 +93,17 @@ def parse_catalog(payload):
         generated=_cost(meta.get("generated_tokens_cost"))
         billable=meta.get("is_billable")
         chat=_chat(meta)
+        # Exact GigaChat Preview is explicitly documented as an LLM supporting
+        # chat/completions. A missing type/endpoints field must not hide it.
+        typ=_text(meta.get("type")).strip().casefold()
+        if model==PREVIEW_MODEL and typ not in ("embedding","rerank","stt","tts","guard","ocr","image","image-generation","audio") and not meta.get("endpoints"):
+            chat=True
         router=model.casefold()=="auto" or model.casefold().endswith("/auto")
         if router:
             price="router"
         elif (prompt is not None and prompt>0) or (generated is not None and generated>0):
             price="paid"
-        elif billable is False and prompt is not None and generated is not None and prompt==0 and generated==0:
+        elif prompt is not None and generated is not None and prompt==0 and generated==0:
             price="free" if chat else "nonchat"
         else:
             price="unknown"
@@ -112,9 +120,25 @@ def parse_catalog(payload):
     for model in duplicates:
         # Even identical duplicates are not accepted as a pricing proof.
         by_id[model]["price"]="unknown"
+        by_id[model]["ambiguous"]=True
     if payload["data"] and not by_id:
         raise ValueError("Каталог не содержит корректных идентификаторов.")
     return sorted(by_id.values(),key=lambda m:(not m["chat"],{"free":0,"paid":1,"unknown":2,"router":3,"nonchat":4}[m["price"]],m["name"].casefold(),m["id"]))
 
 def format_checked(timestamp):
     return datetime.fromtimestamp(timestamp,timezone.utc).isoformat(timespec="seconds") if timestamp else None
+
+def preview_candidate(rows, fresh, blocked=False):
+    """Dated public tariff evidence is a selectable hint, not a live API price."""
+    if blocked:
+        return None
+    row=next((r for r in rows if r["id"]==PREVIEW_MODEL),None)
+    if row and (row["price"]=="paid" or not row["chat"] or row.get("ambiguous")):
+        return None
+    if row and fresh and row["price"]=="free":
+        return None
+    return {"id":PREVIEW_MODEL,"name":"GigaChat 4 708B · Preview",
+            "provider":"cloud.ru","kind":"LLM","context_length":1000000,
+            "chat":True,"price":"public_preview","prompt_cost":None,
+            "generated_cost":None,"is_billable":None,
+            "tariff_checked_date":PREVIEW_CHECK_DATE,"tariff_source":PREVIEW_DOC}
