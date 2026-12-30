@@ -46,7 +46,8 @@ function syncComposer(){
  if(contextByAgent[currentAgent]?.length)parts.push("Память: "+contextByAgent[currentAgent].length);
  $("send-note").textContent=parts.join(" · ");
  $("send-note").classList.toggle("paid-note",c.configured&&c.price!=="free"&&c.price!=="public_preview");
- $("send").disabled=busy||!chatReady()||(enabled&&(!chosen.length||chosen.length>2))
+ $("send").disabled=busy||!chatReady()||(enabled&&(!chosen.length||chosen.length>2));
+ syncAyariDelegationHint()
 }
 function header(){
  const desk=currentAgent==="attendant";
@@ -220,11 +221,12 @@ $("composer").addEventListener("submit",evt=>{
  evt.preventDefault();if(busy||!chatReady())return;
  const text=$("message").value.trim();if(!text)return;
  saveDraft();const agent=currentAgent,agents=selectedSisters(),council=agent==="empress"&&$("council").checked;
+ if(tryAyariDelegation(text,agent))return;
  if(council&&(!agents.length||agents.length>2)){status("Выбери одну или две помощницы.",true);return}
  prepare(text,agent,agents,council?$("chat-history").checked:true)
 });
 for(const id of ["council","council-elder","council-younger","council-attendant","chat-history"])$(id).addEventListener("change",syncComposer);
-$("message").addEventListener("input",saveDraft);$("message").addEventListener("keydown",evt=>{if(evt.key==="Enter"&&(evt.ctrlKey||evt.metaKey)&&!busy){evt.preventDefault();$("composer").requestSubmit()}});
+$("message").addEventListener("input",()=>{saveDraft();syncComposer()});$("message").addEventListener("keydown",evt=>{if(evt.key==="Enter"&&(evt.ctrlKey||evt.metaKey)&&!busy){evt.preventDefault();$("composer").requestSubmit()}});
 $("include-memory").addEventListener("change",()=>{if($("include-memory").checked)chooseContext();else{contextByAgent[currentAgent]=[];syncComposer()}});
 function addMemory(){
  const kind=select([["fact","Факт"],["preference","Предпочтение"],["archive","Архивная запись"]],"fact"),title=input("text","","Короткое название"),text=textarea();

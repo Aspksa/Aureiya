@@ -16,6 +16,7 @@ from contextlib import contextmanager, closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from production_calendar import day_info as production_day, period_summary as production_summary
+import ayari_tasks as ayari
 
 SUPERVISORS = ("empress", "elder", "younger")
 ATTENDANT = "attendant"
@@ -24,8 +25,7 @@ CALENDAR_DAY_LIMIT = 40
 CALENDAR_QUEUE_LIMIT = 100
 CALENDAR_MONTH_DAY_LIMIT = 20
 CALENDAR_MONTH_TOTAL_LIMIT = 240
-_CALENDAR_FIELDS = """id,title,note,due_at,priority,status,created_at,updated_at,completed_at,
-                       assigned_by,assigned_at"""
+_CALENDAR_FIELDS = ayari.FULL_FIELDS
 _CALENDAR_NOTE = ("Локальный календарь по срокам реальных поручений и личных задач. "
                   "Без внешних календарей и фоновых уведомлений. Просроченные задачи "
                   "могут также быть в выбранных днях.")
@@ -299,6 +299,7 @@ class WorkTools:
                 conn.execute("ALTER TABLE work_tasks ADD COLUMN assigned_at TEXT")
             conn.execute("""CREATE INDEX IF NOT EXISTS work_tasks_assignment
                 ON work_tasks(agent,assigned_by,status,due_at)""")
+            ayari.migrate(conn)
 
     @contextmanager
     def db(self):
@@ -308,11 +309,8 @@ class WorkTools:
                 yield conn
 
     @staticmethod
-    def _task(row, now):
-        result = dict(row)
-        result["overdue"] = (result["status"] in ("open","in_progress")
-                             and bool(result["due_at"]) and result["due_at"] < _iso(now))
-        return result
+    def _task(row, now, conn=None, private=True):
+        return ayari.result_row(row,now,conn,private)
 
     @staticmethod
     def _overview(conn, now):
@@ -332,33 +330,42 @@ class WorkTools:
         local = now.astimezone(_offset(600))
         tomorrow = local.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1)
         with self.db() as conn:
+            expansion={"pending":False}
+            if agent==ATTENDANT:
+                conn.execute("BEGIN IMMEDIATE")
+                expansion=ayari.expand_series(conn,local.date()+timedelta(days=ayari.EXPANSION_WINDOW),now)
             documents = [dict(r) for r in conn.execute(
                 "SELECT id,name,kind,length(body) AS chars,created_at FROM work_documents WHERE agent=? ORDER BY id DESC LIMIT 200",
                 (agent,))]
-            tasks = [self._task(r,now) for r in conn.execute(
-                """SELECT id,title,note,due_at,priority,status,created_at,updated_at,completed_at,assigned_by,assigned_at
-                   FROM work_tasks WHERE agent=? ORDER BY status IN ('open','in_progress') DESC,
+            tasks = [self._task(r,now,conn) for r in conn.execute(
+                f"""SELECT {ayari.FULL_FIELDS} FROM work_tasks WHERE agent=?
+                   ORDER BY status IN ('open','in_progress') DESC,
                    CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                   due_at IS NULL,due_at,id DESC LIMIT 500""",(agent,))]
+                   (all_day_date IS NULL AND due_at IS NULL),COALESCE(all_day_date,due_at),id DESC LIMIT 500""",(agent,))]
             assigned_tasks=[]
             if agent in SUPERVISORS:
                 # Deliberately omit note and every private task from Аяри.
-                assigned_tasks=[self._task(r,now) for r in conn.execute(
-                    """SELECT id,title,due_at,priority,status,created_at,updated_at,completed_at,assigned_by,assigned_at
-                    FROM work_tasks WHERE agent=? AND assigned_by=? ORDER BY status IN ('open','in_progress') DESC,
-                    due_at IS NULL,due_at,id DESC LIMIT 500""",(ATTENDANT,agent))]
+                assigned_tasks=[self._task(r,now,conn,private=False) for r in conn.execute(
+                    f"""SELECT {ayari.SUMMARY_FIELDS} FROM work_tasks WHERE agent=? AND assigned_by=?
+                    ORDER BY status IN ('open','in_progress') DESC,
+                    (all_day_date IS NULL AND due_at IS NULL),COALESCE(all_day_date,due_at),id DESC LIMIT 500""",(ATTENDANT,agent))]
             findings = [dict(r) | {"verified":False} for r in conn.execute(
                 "SELECT id,title,url,source,date,excerpt,created_at FROM work_findings WHERE agent=? ORDER BY id DESC LIMIT 200",
                 (agent,))]
             count = conn.execute("""SELECT
-                  SUM(due_at IS NOT NULL AND due_at<?) AS overdue,
-                  SUM(due_at IS NOT NULL AND due_at>=? AND due_at<?) AS due
+                  SUM((all_day_date IS NOT NULL AND all_day_date<?) OR
+                      (all_day_date IS NULL AND due_at IS NOT NULL AND due_at<?)) AS overdue,
+                  SUM((all_day_date IS NOT NULL AND all_day_date=?) OR
+                      (all_day_date IS NULL AND due_at IS NOT NULL AND due_at>=? AND due_at<?)) AS due
                 FROM work_tasks WHERE agent=? AND status IN ('open','in_progress')""",
-                (_iso(now),_iso(now),_iso(tomorrow),agent)).fetchone()
+                (local.date().isoformat(),_iso(now),local.date().isoformat(),_iso(now),_iso(tomorrow),agent)).fetchone()
             overdue, due = count["overdue"] or 0, count["due"] or 0
             overview=self._overview(conn,now) if agent=="empress" else []
             report_data=bool(documents or tasks or assigned_tasks or findings or any(x["open"] or x["done"] for x in overview))
+            notifications,notification_count=ayari.pending_reminders(conn,now) if agent==ATTENDANT else ([],0)
             return {"documents":documents,"tasks":tasks,"assigned_tasks":assigned_tasks,"findings":findings,
+                    "notifications":notifications,"notification_count":notification_count,
+                    "recurrence_pending":expansion["pending"],
                     "reminders":{"due":due,"overdue":overdue,"count":due+overdue,"offset_minutes":600},
                     "overview":overview,
                     "report_availability":{"date":local.date().isoformat(),
@@ -400,6 +407,44 @@ class WorkTools:
                 k in data for k in ("assigned_by","assigned_at","assignee","target","owner","agent")):
             raise ValueError("Исполнитель и источник поручения задаются системой")
         with self.db() as conn:
+            if action in ("task_add","task_update","task_delete","task_assign","task_checklist_toggle",
+                          "recurrence_stop","reminder_ack"):
+                conn.execute("BEGIN IMMEDIATE")
+            if action in ("task_history","task_checklist_toggle","recurrence_stop","reminder_ack"):
+                self._calendar_access(agent)
+                if action=="task_history":
+                    if set(data)-{"action","limit","offset"}:
+                        raise ValueError("Неизвестный параметр истории")
+                    limit,offset=data.get("limit",50),data.get("offset",0)
+                    if type(limit) is not int or not 1<=limit<=100 or type(offset) is not int or not 0<=offset<=1000000:
+                        raise ValueError("Неверная страница истории")
+                    conn.execute("BEGIN")
+                    total=conn.execute("""SELECT COUNT(*) FROM work_tasks WHERE agent=?
+                        AND status IN ('done','cancelled')""",(ATTENDANT,)).fetchone()[0]
+                    rows=conn.execute(f"""SELECT {ayari.FULL_FIELDS} FROM work_tasks WHERE agent=?
+                        AND status IN ('done','cancelled') ORDER BY COALESCE(completed_at,updated_at) DESC,id DESC
+                        LIMIT ? OFFSET ?""",(ATTENDANT,limit,offset)).fetchall()
+                    return {"tasks":[self._task(r,now,conn) for r in rows],"total":total,"limit":limit,"offset":offset}
+                if action=="reminder_ack":
+                    if set(data)-{"action","notification_id"}:
+                        raise ValueError("Неизвестный параметр напоминания")
+                    return ayari.ack_reminder(conn,data.get("notification_id"),now)
+                item=_id(data)
+                row=self._owned(conn,"work_tasks",ATTENDANT,item)
+                if action=="recurrence_stop":
+                    if set(data)-{"action","id"}:
+                        raise ValueError("Неизвестный параметр повторения")
+                    return ayari.stop_series(conn,row,now)
+                if set(data)-{"action","id","index","done"}:
+                    raise ValueError("Неизвестный параметр чек-листа")
+                index,done=data.get("index"),data.get("done")
+                checklist=ayari.decode(row["checklist_json"])
+                if type(index) is not int or not 0<=index<len(checklist) or type(done) is not bool:
+                    raise ValueError("Неверный пункт чек-листа")
+                checklist[index]["done"]=done
+                conn.execute("""UPDATE work_tasks SET checklist_json=?,updated_at=?,occurrence_modified=1
+                    WHERE id=? AND agent=?""",(ayari.encode(checklist),stamp,item,ATTENDANT))
+                return self._task(self._owned(conn,"work_tasks",ATTENDANT,item),now,conn)
             if action == "document_add":
                 name = _text(data.get("name"),"Имя файла",200)
                 if name in (".","..") or "/" in name or "\\" in name:
@@ -443,48 +488,98 @@ class WorkTools:
                 if row["kind"]=="csv":
                     result.update(_csv_summary(body))
                 return result
-            if action == "task_assign":
-                if agent not in SUPERVISORS:
+            if action in ("task_assign","task_add"):
+                assigning=action=="task_assign"
+                if assigning and agent not in SUPERVISORS:
                     raise ValueError("Поручение Аяри могут оформить только Аурэйя, Сэйра или Мию")
-                if set(data)-{"action","title","note","due_at","priority"}:
-                    raise ValueError("Неизвестный параметр поручения")
+                owner=ATTENDANT if assigning else agent
+                allowed={"action","title","note","due_at","priority"}
+                if owner==ATTENDANT:
+                    allowed|=ayari.EXTRA_FIELDS
+                if assigning:
+                    allowed.add("assignment_key")
+                if set(data)-allowed:
+                    raise ValueError("Неизвестный параметр задачи")
                 title = _text(data.get("title"),"Название",200)
                 note = _text(data.get("note",""),"Заметка",2000,empty=True)
-                due = _date(data.get("due_at"))
                 priority = _priority(data.get("priority","normal"))
-                # This is an explicit user-created local assignment, never a
-                # model or autonomous external action. A fixed role owns it.
+                meta=ayari.metadata(conn,data,None,text_validator=_text,date_validator=_date,
+                                    url_validator=_safe_url,allow_docs=not assigning) if owner==ATTENDANT else {}
+                due=meta.get("due_at") if owner==ATTENDANT else _date(data.get("due_at"))
+                key=ayari.assignment_key(data.get("assignment_key")) if assigning else None
+                if key:
+                    digest=ayari.assignment_hash({"title":title,"note":note,"priority":priority,"metadata":meta})
+                    previous=conn.execute("""SELECT request_hash,task_id FROM work_task_assignment_keys
+                        WHERE supervisor=? AND key=?""",(agent,key)).fetchone()
+                    if previous:
+                        if previous["request_hash"]!=digest:
+                            raise ValueError("Этот идентификатор уже использован для другого поручения")
+                        existing=conn.execute(f"""SELECT {ayari.SUMMARY_FIELDS} FROM work_tasks
+                             WHERE id=? AND agent=? AND assigned_by=?""",(previous["task_id"],ATTENDANT,agent)).fetchone()
+                        if existing is None:
+                            raise ValueError("Поручение уже было создано и удалено; повтор не создаёт новую задачу")
+                        return self._task(existing,now,conn,private=False)
+                # Explicit user-created local task; no model/network calls.
                 item=conn.execute("""INSERT INTO work_tasks(agent,title,note,due_at,priority,status,
                     created_at,updated_at,assigned_by,assigned_at)
                     VALUES(?,?,?,?,?,'open',?,?,?,?)""",
-                    (ATTENDANT,title,note,due,priority,stamp,stamp,agent,stamp)).lastrowid
-                row=conn.execute("""SELECT id,title,due_at,priority,status,created_at,updated_at,
-                    completed_at,assigned_by,assigned_at FROM work_tasks
-                    WHERE id=? AND agent=? AND assigned_by=?""",(item,ATTENDANT,agent)).fetchone()
-                return self._task(row,now)
-            if action == "task_add":
-                title = _text(data.get("title"),"Название",200)
-                note = _text(data.get("note",""),"Заметка",2000,empty=True)
-                due = _date(data.get("due_at"))
-                priority = _priority(data.get("priority","normal"))
-                item=conn.execute("""INSERT INTO work_tasks(agent,title,note,due_at,priority,status,created_at,updated_at)
-                    VALUES(?,?,?,?,?,'open',?,?)""",(agent,title,note,due,priority,stamp,stamp)).lastrowid
-                return self._task(self._owned(conn,"work_tasks",agent,item),now)
+                    (owner,title,note,due,priority,stamp,stamp,agent if assigning else None,
+                     stamp if assigning else None)).lastrowid
+                if owner==ATTENDANT:
+                    ayari.set_fields(conn,item,meta)
+                    row=dict(self._owned(conn,"work_tasks",owner,item))
+                    ayari.rebuild_reminders(conn,item,row)
+                    if row["repeat"]!="none":
+                        series=ayari.start_series(conn,item,row,stamp)
+                        horizon=ayari.anchor_day(row)+timedelta(days=ayari.EXPANSION_WINDOW)
+                        ayari.expand_series(conn,horizon,now,series)
+                if key:
+                    conn.execute("""INSERT INTO work_task_assignment_keys(supervisor,key,request_hash,task_id)
+                        VALUES(?,?,?,?)""",(agent,key,digest,item))
+                if assigning:
+                    row=conn.execute(f"""SELECT {ayari.SUMMARY_FIELDS} FROM work_tasks
+                        WHERE id=? AND agent=? AND assigned_by=?""",(item,ATTENDANT,agent)).fetchone()
+                    return self._task(row,now,conn,private=False)
+                return self._task(self._owned(conn,"work_tasks",owner,item),now,conn)
             if action in ("task_update","task_delete"):
                 item=_id(data)
                 row=self._owned(conn,"work_tasks",agent,item)
                 if action=="task_delete":
+                    if set(data)-{"action","id"}:
+                        raise ValueError("Неизвестный параметр удаления")
+                    # An occurrence's series cursor remains advanced. Deleting
+                    # one task cannot cause it to be generated again.
+                    conn.execute("DELETE FROM work_task_reminders WHERE task_id=?", (item,))
                     conn.execute("DELETE FROM work_tasks WHERE id=? AND agent=?", (item,agent))
                     return {"deleted":item}
+                allowed={"action","id","title","note","due_at","priority","status"}
+                if agent==ATTENDANT:
+                    allowed|=ayari.EXTRA_FIELDS
+                if set(data)-allowed:
+                    raise ValueError("Неизвестный параметр задачи")
                 title = _text(data.get("title",row["title"]),"Название",200)
                 note = _text(data.get("note",row["note"]),"Заметка",2000,empty=True)
-                due = _date(data.get("due_at",row["due_at"]))
                 priority = _priority(data.get("priority",row["priority"]))
                 status = _status(data.get("status",row["status"]))
                 completed=(row["completed_at"] or stamp) if status=="done" else None
+                old=dict(row)
+                meta=ayari.metadata(conn,data,row,text_validator=_text,date_validator=_date,
+                                    url_validator=_safe_url) if agent==ATTENDANT else {}
+                due=meta.get("due_at") if agent==ATTENDANT else _date(data.get("due_at",row["due_at"]))
                 conn.execute("""UPDATE work_tasks SET title=?,note=?,due_at=?,priority=?,status=?,updated_at=?,completed_at=?
                     WHERE id=? AND agent=?""",(title,note,due,priority,status,stamp,completed,item,agent))
-                return self._task(self._owned(conn,"work_tasks",agent,item),now)
+                if agent==ATTENDANT:
+                    if old.get("series_id") and (any(meta[k]!=old.get(k) for k in meta) or
+                        (title,note,priority,status)!=(old["title"],old["note"],old["priority"],old["status"])):
+                        meta["occurrence_modified"]=1
+                    ayari.set_fields(conn,item,meta)
+                    updated=dict(self._owned(conn,"work_tasks",agent,item))
+                    if ayari.reminder_signature(old)!=ayari.reminder_signature(updated):
+                        ayari.rebuild_reminders(conn,item,updated)
+                    if updated["repeat"]!="none" and not updated["series_id"]:
+                        series=ayari.start_series(conn,item,updated,stamp)
+                        ayari.expand_series(conn,ayari.anchor_day(updated)+timedelta(days=ayari.EXPANSION_WINDOW),now,series)
+                return self._task(self._owned(conn,"work_tasks",agent,item),now,conn)
             if action == "finding_add":
                 title = _text(data.get("title"),"Заголовок",400)
                 url = _safe_url(data.get("url"))
@@ -512,15 +607,19 @@ class WorkTools:
         begin=datetime.combine(start,datetime.min.time(),tzinfo=tz)
         return _iso(begin),_iso(begin+timedelta(days=length))
 
+    def _calendar_filter(self,start,length,tz):
+        begin,end=self._calendar_bounds(start,length,tz)
+        where="""agent=? AND ((all_day_date IS NOT NULL AND all_day_date>=? AND all_day_date<?)
+                  OR (all_day_date IS NULL AND COALESCE(start_at,due_at)>=? AND COALESCE(start_at,due_at)<?))"""
+        return where,(ATTENDANT,start.isoformat(),(start+timedelta(days=length)).isoformat(),begin,end)
+
     def _calendar_counts(self,conn,start,length,tz,offset_minutes):
         # A single scoped aggregate query for the entire requested period.
-        begin,end=self._calendar_bounds(start,length,tz)
-        rows=conn.execute("""SELECT date(due_at,?) AS day, COUNT(*) AS count,
-                   SUM(status IN ('open','in_progress')) AS active_count,
-                   SUM(status='done') AS done_count,
-                   SUM(status='cancelled') AS cancelled_count
-                FROM work_tasks WHERE agent=? AND due_at>=? AND due_at<?
-                GROUP BY day""",(f"{offset_minutes:+d} minutes",ATTENDANT,begin,end)).fetchall()
+        where,args=self._calendar_filter(start,length,tz)
+        rows=conn.execute(f"""SELECT COALESCE(all_day_date,date(COALESCE(start_at,due_at),?)) AS day,
+                   COUNT(*) AS count,SUM(status IN ('open','in_progress')) AS active_count,
+                   SUM(status='done') AS done_count,SUM(status='cancelled') AS cancelled_count
+                FROM work_tasks WHERE {where} GROUP BY day""",(f"{offset_minutes:+d} minutes",*args)).fetchall()
         return {r["day"]:{"count":r["count"],"active_count":r["active_count"],
                          "done_count":r["done_count"],"cancelled_count":r["cancelled_count"]} for r in rows}
 
@@ -533,21 +632,23 @@ class WorkTools:
     def _calendar_queues(self,conn,now,details):
         where="agent=? AND status IN ('open','in_progress')"
         undated_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
-                AND due_at IS NULL""",(ATTENDANT,)).fetchone()[0]
-        args=(ATTENDANT,_iso(now))
+                AND due_at IS NULL AND all_day_date IS NULL""",(ATTENDANT,)).fetchone()[0]
+        args=(ATTENDANT,now.astimezone(ayari.LOCAL).date().isoformat(),_iso(now))
+        overdue_where="""((all_day_date IS NOT NULL AND all_day_date<?) OR
+                          (all_day_date IS NULL AND due_at IS NOT NULL AND due_at<?))"""
         overdue_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
-                AND due_at IS NOT NULL AND due_at<?""",args).fetchone()[0]
+                AND {overdue_where}""",args).fetchone()[0]
         result={"undated_count":undated_count,"overdue_count":overdue_count}
         if details:
             undated_rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
-                    AND due_at IS NULL ORDER BY CASE priority WHEN 'high' THEN 0
+                    AND due_at IS NULL AND all_day_date IS NULL ORDER BY CASE priority WHEN 'high' THEN 0
                     WHEN 'normal' THEN 1 ELSE 2 END,id DESC LIMIT ?""",
                     (ATTENDANT,CALENDAR_QUEUE_LIMIT)).fetchall()
             overdue_rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
-                    AND due_at IS NOT NULL AND due_at<? ORDER BY due_at,id LIMIT ?""",
+                    AND {overdue_where} ORDER BY COALESCE(all_day_date,due_at),id LIMIT ?""",
                     args+(CALENDAR_QUEUE_LIMIT,)).fetchall()
-            undated=[self._task(r,now) for r in undated_rows]
-            overdue=[self._task(r,now) for r in overdue_rows]
+            undated=[self._task(r,now,conn) for r in undated_rows]
+            overdue=[self._task(r,now,conn) for r in overdue_rows]
             result.update(undated=undated,overdue=overdue)
         return result
 
@@ -557,7 +658,8 @@ class WorkTools:
         truncated=False
         with self.db() as conn:
             # One read snapshot keeps aggregate counts and details consistent.
-            conn.execute("BEGIN")
+            conn.execute("BEGIN IMMEDIATE")
+            expansion=ayari.expand_series(conn,start+timedelta(days=length-1+(offset_minutes<600)),now)
             counts=self._calendar_counts(conn,start,length,tz,offset_minutes)
             for n in range(length):
                 day=start+timedelta(days=n)
@@ -565,11 +667,10 @@ class WorkTools:
                 take=min(day_limit,remaining)
                 rows=[]
                 if take and item["count"]:
-                    begin,end=self._calendar_bounds(day,1,tz)
-                    rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks
-                        WHERE agent=? AND due_at>=? AND due_at<?
-                        ORDER BY due_at,id LIMIT ?""",(ATTENDANT,begin,end,take)).fetchall()
-                item["tasks"]=[self._task(r,now) for r in rows]
+                    where,args=self._calendar_filter(day,1,tz)
+                    rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
+                        ORDER BY all_day_date IS NULL,COALESCE(start_at,due_at),id LIMIT ?""",args+(take,)).fetchall()
+                item["tasks"]=[self._task(r,now,conn) for r in rows]
                 item["truncated"]=item["count"]>len(rows)
                 remaining-=len(rows)
                 truncated=truncated or item["truncated"]
@@ -585,7 +686,7 @@ class WorkTools:
                 "done_count":sum(d["done_count"] for d in days),
                 "cancelled_count":sum(d["cancelled_count"] for d in days),
                 "production":production_summary(start,end),**queues,"truncated":truncated,
-                "note":_CALENDAR_NOTE}
+                "recurrence_pending":expansion["pending"],"note":_CALENDAR_NOTE}
 
     def calendar(self, agent, start_date=None, offset_minutes=600):
         self._calendar_access(agent)
@@ -622,7 +723,8 @@ class WorkTools:
         end=date(year,12,31)
         length=(end-start).days+1
         with self.db() as conn:
-            conn.execute("BEGIN")
+            conn.execute("BEGIN IMMEDIATE")
+            expansion=ayari.expand_series(conn,start+timedelta(days=length-1+(offset_minutes<600)),now)
             counts=self._calendar_counts(conn,start,length,tz,offset_minutes)
             queues=self._calendar_queues(conn,now,details=False)
         months=[]
@@ -644,6 +746,7 @@ class WorkTools:
                 "done_count":sum(m["done_count"] for m in months),
                 "cancelled_count":sum(m["cancelled_count"] for m in months),
                 **queues,"production":production_summary(start,end),"truncated":False,
+                "recurrence_pending":expansion["pending"],
                 "note":_CALENDAR_NOTE+" Годовой обзор содержит только количества задач, подробности в месяце или неделе."}
 
     def report(self,agent,period,offset_minutes=600):
@@ -657,10 +760,11 @@ class WorkTools:
         with self.db() as conn:
             rows=conn.execute("""SELECT * FROM work_tasks WHERE agent=? AND status IN ('open','in_progress')
                 ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                due_at IS NULL,due_at,id DESC LIMIT 8""",(agent,)).fetchall()
+                (all_day_date IS NULL AND due_at IS NULL),COALESCE(all_day_date,due_at),id DESC LIMIT 8""",(agent,)).fetchall()
             counts=conn.execute("""SELECT COUNT(*) AS open,
-                SUM(due_at IS NOT NULL AND due_at<?) AS overdue
-                FROM work_tasks WHERE agent=? AND status IN ('open','in_progress')""",(_iso(now),agent)).fetchone()
+                SUM((all_day_date IS NOT NULL AND all_day_date<?) OR
+                    (all_day_date IS NULL AND due_at IS NOT NULL AND due_at<?)) AS overdue
+                FROM work_tasks WHERE agent=? AND status IN ('open','in_progress')""",(now.astimezone(ayari.LOCAL).date().isoformat(),_iso(now),agent)).fetchone()
             completed=conn.execute("""SELECT COUNT(*) FROM work_tasks WHERE agent=? AND status='done'
                 AND completed_at>=? AND completed_at<?""",(agent,_iso(start),_iso(end))).fetchone()[0]
             document_count=conn.execute("SELECT COUNT(*) FROM work_documents WHERE agent=?",(agent,)).fetchone()[0]
@@ -685,7 +789,7 @@ class WorkTools:
         if tasks:
             lines.append("Ближайшие дела:")
             for t in tasks:
-                due=datetime.fromisoformat(t["due_at"]).astimezone(local.tzinfo).strftime("%d.%m %H:%M") if t["due_at"] else "без срока"
+                due=t.get("all_day_date") or (datetime.fromisoformat(t["due_at"]).astimezone(local.tzinfo).strftime("%d.%m %H:%M") if t["due_at"] else "без срока")
                 lines.append(f"• {t['title']} ({due}{', просрочено' if t['overdue'] else ''})")
         else:
             lines.append("Открытых дел пока нет.")

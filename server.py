@@ -13,6 +13,9 @@ import webbrowser
 from conversation import Conversations, ROLES
 from memory import Memory
 from worktools import WorkTools
+from ayari_planning import Planner
+from ayari_backup import backup
+from ayari_delegation import delegation_preview
 
 ROOT = Path(__file__).resolve().parent
 AGENTS = frozenset(ROLES)
@@ -28,6 +31,8 @@ class Application:
         self.chat = Conversations(path, provider=provider, catalog_provider=catalog_provider, stream_provider=stream_provider)
         self.memory = Memory(path)
         self.tools = WorkTools(path)
+        self.path = path
+        self.planner = Planner(path)
         self.csrf = secrets.token_urlsafe(32)
         self.evidence_lock = threading.Lock()
         self.context_lock = threading.Lock()
@@ -132,6 +137,15 @@ class Application:
             return self.memory.share(agent, data)
         if path == "/api/memory/revoke":
             return self.memory.revoke(agent, data)
+        if path == "/api/ayari/delegation/preview":
+            return delegation_preview(agent, data)
+        if path == "/api/ayari/action":
+            action = data.get("action")
+            if action == "backup":
+                if agent != "attendant" or set(data) != {"action"}:
+                    raise ValueError("Резервная копия доступна в кабинете Аяри.")
+                return backup(self.path)
+            return self.planner.action(agent, action, data)
         if path == "/api/tools/action":
             return self.tools.action(agent, data.get("action"), data)
         if path == "/api/tools/search":

@@ -23,9 +23,12 @@ jobs:
       - run: node --check web/memory-ui.js
       - run: node --check web/catalog-ui.js
       - run: node --check web/attendant-ui.js
+      - run: node --check web/ayari-delegation.js
       - run: python -m pip install playwright
       - if: runner.os == 'Linux'
         run: python -m playwright install --with-deps chromium
       - if: runner.os == 'Windows'
         run: python -m playwright install chromium
       - run: python tests/browser_smoke.py
+      - run: python tests/browser_ayari.py
+      - run: python tests/browser_ayari_delegation.py
