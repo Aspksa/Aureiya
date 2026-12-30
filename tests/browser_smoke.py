@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import re
 from datetime import datetime,timezone,timedelta
 from playwright.sync_api import sync_playwright, expect
 import sys
@@ -197,13 +198,16 @@ def main():
                 expect(page.locator("#modal")).not_to_be_visible()
                 expect(page.locator("#tools-panel")).to_contain_text("Подготовить ежедневный план")
                 expect(page.locator("#tools-panel")).not_to_contain_text("Только для Аяри")
-                page.locator("#attendant-desk").click()
+                page.locator(".personal-role[data-agent=attendant]").click()
                 expect(page.locator("#role-name")).to_have_text("Аяри")
                 expect(page.locator("#tools-panel")).to_contain_text("Календарь Аяри")
-                expect(page.locator(".attendant-day")).to_have_count(7)
-                day=page.locator(".attendant-day[data-date='"+today+"']")
+                expect(page.locator("#chat-panel")).not_to_be_visible()
+                expect(page.locator(".tabs")).not_to_be_visible()
+                expect(page.locator("#attendant-desk")).to_have_count(0)
+                expect(page.locator(".attendant-day-cell")).not_to_have_count(7)
+                day=page.locator(".attendant-day-cell[data-date='"+today+"']")
                 day.click()
-                task=page.locator(".attendant-schedule .attendant-task-row").filter(has_text="Подготовить ежедневный план")
+                task=page.locator(".attendant-agenda .attendant-task-row").filter(has_text="Подготовить ежедневный план")
                 expect(task).to_contain_text("От Аурэйи")
                 task.click()
                 expect(page.locator("#modal")).to_contain_text("Только для Аяри")
@@ -216,9 +220,9 @@ def main():
                 page.locator("#modal textarea").fill("Личная заметка")
                 page.locator("#modal button[type=submit]").click()
                 expect(page.locator("#modal")).not_to_be_visible()
-                page.get_by_role("button",name="Все поручения",exact=True).click()
-                expect(page.locator(".attendant-schedule")).to_contain_text("Личное дело Аяри")
-                page.locator(".core[data-agent=elder]").click()
+                page.get_by_role("button",name="Все",exact=True).click()
+                expect(page.locator(".attendant-agenda")).to_contain_text("Личное дело Аяри")
+                page.locator(".role-row[data-agent=elder]").click()
                 expect(page.locator("#role-name")).to_have_text("Сэйра")
                 page.locator("[data-tab=tools]").click()
                 expect(page.locator("#tools-panel")).to_contain_text("Поручения Аяри")
@@ -230,15 +234,30 @@ def main():
                 expect(page.locator(".attendant-delegation .attendant-task-row")).to_contain_text("Выполнено")
                 page.locator(".personal-role[data-agent=attendant]").click()
                 expect(page.locator("#role-name")).to_have_text("Аяри")
-                expect(page.locator("#messages")).not_to_contain_text("Проверь выбранную память")
-                page.locator("#message").fill("Доброе утро, Аяри")
-                page.locator("#send").click()
-                expect(page.locator("#status")).to_contain_text("Ответ сохранён локально")
-                assert len(calls)==9
-                assert "Аяри" in calls[-1][0]["content"]
-                page.locator("[data-tab=memory]").click()
-                expect(page.locator("#memory-panel")).to_contain_text("Доброе утро, Аяри")
-                expect(page.locator("#memory-panel")).not_to_contain_text("Проверь выбранную память")
+                expect(page.locator(".tabs")).not_to_be_visible()
+                expect(page.locator("#chat-panel")).not_to_be_visible()
+                expect(page.locator("#memory-panel")).not_to_be_visible()
+                # Official five-day production calendar (2027) and local date navigation.
+                page.get_by_role("button",name="2027",exact=True).click()
+                expect(page.locator(".attendant-year-card")).to_have_count(12)
+                expect(page.locator(".attendant-production-stats")).to_contain_text("247")
+                expect(page.locator(".attendant-production-stats")).to_contain_text("118")
+                expect(page.locator(".attendant-production-stats")).to_contain_text("1972")
+                page.locator(".attendant-year-card[data-month='2']").click()
+                expect(page.locator(".attendant-day-cell[data-date='2027-02-20']")).to_have_class(re.compile("production-short"))
+                page.locator(".attendant-day-cell[data-date='2027-02-20']").click()
+                expect(page.locator(".attendant-agenda")).to_contain_text("Сокращённый рабочий день")
+                expect(page.locator(".attendant-day-cell[data-date='2027-02-22']")).to_have_class(re.compile("production-transfer"))
+                for width in (1024,1440,1920):
+                    page.set_viewport_size({"width":width,"height":920})
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"),width
+                page.get_by_role("button",name="Неделя",exact=True).click()
+                expect(page.locator(".attendant-day-cell")).to_have_count(7)
+                assert len(calls)==8
+                # Returning to the empress restores the standard chat workspace.
+                page.locator(".role-row[data-agent=empress]").click()
+                expect(page.locator(".tabs")).to_be_visible()
+                expect(page.locator("#chat-panel")).to_be_visible()
                 assert not errors,errors
                 browser.close()
         finally:

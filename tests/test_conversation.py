@@ -187,40 +187,73 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(len(r["evidence"]),1)
 
-    def test_attendant_personal_identity_and_private_history(self):
-        old = self.run_chat("elder", "Личный секрет Сэйры")
-        self.assertEqual(self.chat.state("attendant")["messages"], [])
-        p = self.chat.preview("attendant", {"text":"Доброе утро", "history":True})
-        self.assertEqual(p["call_count"],1)
-        system = p["calls"][0]["messages"][0]["content"]
-        self.assertIn("Ты Аяри — Личная горничная хозяина",system)
-        self.assertIn("Аурэйя руководит",system)
-        self.assertIn("не предоставляет доступа к чужим чатам",system)
-        self.assertNotIn("Личный секрет Сэйры",str(p))
-        r = self.chat.send("attendant",{"request_id":p["request_id"]})
-        self.assertEqual(r["status"],"complete")
-        self.assertEqual(r["evidence"][0]["agent"],"attendant")
-        self.assertEqual(self.chat.state("attendant")["role"]["name"],"Аяри")
-        self.assertEqual(self.chat.state("elder")["messages"][0]["content"],"Личный секрет Сэйры")
-        self.assertEqual(self.chat.state("empress")["messages"],[])
-        private = self.chat.preview("attendant",{"text":"Продолжим","history":True})
-        self.assertIn("Доброе утро",str(private))
-        other = self.chat.preview("younger",{"text":"Продолжим","history":True})
-        self.assertNotIn("Доброе утро",str(other))
+    def _legacy_attendant_chat(self):
+        # A previous release allowed personal conversations. Upgrade must
+        # preserve both the request and its original chat messages.
+        with self.chat._db() as db:
+            db.execute("""
+                INSERT INTO aureiya_requests(id,agent,model,mode,question,answer,status,created_at)
+                VALUES('legacy-ayari','attendant','provider/test-model','direct',
+                       'Старый личный разговор Аяри','Старый ответ','complete','2026-01-01')
+            """)
+            for role,content in (("user","Старый личный разговор Аяри"),
+                                 ("assistant","Старый ответ")):
+                db.execute("""
+                    INSERT INTO aureiya_chat(request_id,agent,role,content,created_at)
+                    VALUES('legacy-ayari','attendant',?,?, '2026-01-01')
+                """,(role,content))
+
+    def test_attendant_chat_disabled_and_legacy_private_history_preserved(self):
+        self._legacy_attendant_chat()
+        old=self.chat.state("attendant")
+        self.assertEqual(old["role"]["name"],"Аяри")
+        self.assertFalse(old["role"]["chat_enabled"])
+        self.assertEqual(len(old["messages"]),2)
+        self.assertEqual(old["requests"][0]["answer"],"Старый ответ")
+        for data in ({"text":"Доброе утро"},{"text":"Продолжим","history":True},
+                     {"text":"Позови Мию","mode":"council","agents":["younger"]}):
+            with self.assertRaisesRegex(ValueError,"нет личного чата"):
+                self.chat.preview("attendant",data)
+        with self.assertRaisesRegex(ValueError,"нет личного чата"):
+            self.chat.send("attendant",{"request_id":"new-attempt"})
+        with self.assertRaisesRegex(ValueError,"нет личного чата"):
+            self.chat.progress("attendant","new-attempt")
+        # A stale preview cannot bypass the direct-chat guard.
+        stale=self.chat.preview("elder",{"text":"Имитация старого предпросмотра"})
+        self.chat._previews[stale["request_id"]]["agent"]="attendant"
+        with self.assertRaisesRegex(ValueError,"нет личного чата"):
+            self.chat.send("attendant",{"request_id":stale["request_id"]})
+        with self.assertRaisesRegex(ValueError,"нет личного чата"):
+            self.chat.progress("attendant",stale["request_id"])
+        del self.chat._previews[stale["request_id"]]
+        self.assertEqual(len(self.calls),0)
+        self.assertEqual(self.chat.state("attendant")["messages"],old["messages"])
+        legacy=self.chat.progress("attendant","legacy-ayari")
+        self.assertEqual(legacy["status"],"complete")
+        self.assertEqual(self.chat.send("attendant",{"request_id":"legacy-ayari"}),legacy)
         with self.assertRaises(ValueError):
-            self.chat.progress("elder",r["request_id"])
-        with self.assertRaises(ValueError):
-            self.chat.send("elder",{"request_id":r["request_id"]})
-        restarted = Conversations(self.path,self.provider)
-        self.assertEqual(restarted.send("elder",{"request_id":old["request_id"]}),old)
-        self.assertEqual(restarted.send("attendant",{"request_id":r["request_id"]}),r)
+            self.chat.progress("elder","legacy-ayari")
+        self.assertNotIn("Старый личный разговор Аяри",
+                         str(self.chat.preview("younger",{"text":"Продолжим","history":True})))
+        restarted=Conversations(self.path,self.provider)
+        self.assertEqual(restarted.progress("attendant","legacy-ayari"),legacy)
+        self.assertEqual(len(restarted.state("attendant")["messages"]),2)
+        self.assertEqual(len(self.calls),0)
+        # Ordinary chat remains available for the three original personalities.
+        for agent in ("empress","elder","younger"):
+            self.assertEqual(self.run_chat(agent,"Доброе утро")["status"],"complete")
+        self.assertEqual(len(self.calls),3)
 
     def test_attendant_council_report_scope_and_validation(self):
-        self.run_chat("attendant","Личный разговор Аяри")
-        self.calls.clear()
+        self._legacy_attendant_chat()
         p=self.chat.preview("empress",{"text":"План поручений","mode":"council","agents":["attendant","elder"]})
         self.assertEqual(p["call_count"],3)
-        self.assertNotIn("Личный разговор Аяри",str(p))
+        self.assertNotIn("Старый личный разговор Аяри",str(p))
+        system=p["calls"][0]["messages"][0]["content"]
+        self.assertIn("Ты Аяри — Личная горничная хозяина",system)
+        self.assertIn("Аурэйя руководит",system)
+        self.assertIn("Личный чат Аяри отключён",system)
+        self.assertEqual(len(self.calls),0)
         r=self.chat.send("empress",{"request_id":p["request_id"]})
         self.assertEqual(r["status"],"complete")
         self.assertEqual([x["agent"] for x in r["reports"]],["attendant","elder"])

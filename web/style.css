@@ -40,3 +40,19 @@
  .personal-service{margin-top:10px;padding-top:10px}
 }
 @media(max-width:850px){.personal-service{margin:0;padding:8px 0 0;border-top:1px solid var(--border)}.personal-service .eyebrow{display:none}.personal-role{margin:0}.personal-desk{margin-top:0}}
+/* Ayari is a dedicated personal-service desk, not a second chat workspace. */
+.attendant-mode .tabs,.attendant-mode #model-indicator{display:none!important}
+.attendant-mode .studio-heading{padding:21px 26px 18px;border-bottom:1px solid var(--border)}
+.attendant-mode .constellation{display:none}
+.attendant-mode .court-intro p{display:none}
+.attendant-mode .court-intro h1{font-size:clamp(23px,2vw,29px);line-height:1.15;letter-spacing:-.3px}
+.attendant-mode .court-footer{margin-top:20px}
+.attendant-mode .court .line{margin:8px 0 16px}
+.attendant-mode .personal-service{margin-top:20px;padding-left:9px}
+.attendant-mode .personal-role{margin-top:8px}
+.attendant-mode .studio{min-height:calc(100vh - 166px)}
+.attendant-mode #tools-panel{padding:22px 26px 26px}
+@media(min-width:851px){
+ .attendant-mode .workspace{grid-template-columns:minmax(210px,250px) minmax(0,1fr);gap:clamp(20px,2.4vw,36px);width:min(1720px,100%);padding-left:clamp(20px,2.6vw,48px);padding-right:clamp(20px,2.6vw,48px)}
+}
+@media(max-width:850px){.attendant-mode .court-footer{display:block;margin-top:0}.attendant-mode .court-intro{display:none}.attendant-mode .role-list{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}.attendant-mode .role-row{padding:6px;gap:4px}.attendant-mode .role-row small,.attendant-mode .role-row .arrow{display:none}.attendant-mode .personal-role small{display:block}.attendant-mode .personal-service{margin-top:7px}.attendant-mode #tools-panel{padding:14px}}

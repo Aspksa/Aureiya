@@ -32,7 +32,7 @@ async function api(path,body){
 }
 function status(text="",error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function error(err){status(err?.message||String(err),true)}
-function chatReady(){return Boolean(data&&data.agent===currentAgent&&data.view==="chat")}
+function chatReady(){return currentAgent!=="attendant"&&Boolean(data&&data.agent===currentAgent&&data.view==="chat")}
 function setBusy(next){busy=next;$("send").disabled=next||!chatReady();$("settings").disabled=next;
  for(const c of document.querySelectorAll(".core,.role-row"))c.classList.toggle("working",Boolean(next&&activeRun&&[activeRun.agent,activeRun.info?.active_agent].includes(c.dataset.agent)));syncComposer();
 }
@@ -49,6 +49,10 @@ function syncComposer(){
  $("send").disabled=busy||!chatReady()||(enabled&&(!chosen.length||chosen.length>2))
 }
 function header(){
+ const desk=currentAgent==="attendant";
+ document.body.classList.toggle("attendant-mode",desk);
+ document.querySelector(".tabs").hidden=desk;
+ $("model-indicator").hidden=desk;
  $("send").disabled=busy||!chatReady();
  const r=role(currentAgent);$("role-avatar").textContent=r.letter;$("role-avatar").className="role-avatar "+currentAgent;$("role-name").textContent=r.name;$("role-caption").textContent=String(r.title||"").toUpperCase();$("role-desc").textContent=r.description;
  const c=state();$("model-indicator").textContent=c.configured?c.model+(c.price==="free"?" · Бесплатно":c.price==="public_preview"?" · Preview":""):(c.model?"Нужен API-ключ":"Модель не выбрана");$("model-indicator").classList.toggle("free-model",c.price==="free");$("model-indicator").title=c.model||"Настройте модель Cloud.ru";
@@ -66,8 +70,8 @@ async function refresh(render=true){
  data=incoming;header();if(render)renderPanel();if(view==="chat")resumePending();
 }
 function renderPanel(){if(currentTab==="chat")renderChat();if(currentTab==="memory")renderMemory();if(currentTab==="tools")renderTools();if(currentTab==="growth")renderGrowth()}
-function showTab(tab,load=true){currentTab=tab;header();for(const b of document.querySelectorAll(".tabs button")){const active=b.dataset.tab===tab;b.classList.toggle("active",active);b.setAttribute("aria-selected",String(active))}for(const name of ["chat","memory","tools","growth"])$(name+"-panel").hidden=name!==tab;if(load){if(tab!=="chat")$(tab+"-panel").replaceChildren(empty("Открываю раздел…"));else if(data?.view!=="chat")renderChat();refresh().catch(error)}else renderPanel()}
-async function selectAgent(agent){if(agent===currentAgent)return;saveDraft();councilByAgent[currentAgent]=$("council").checked;currentAgent=agent;data=null;for(const tab of ["memory","tools","growth"])$(tab+"-panel").replaceChildren();status();$("message").value=drafts[agent]??readDraft(agent);$("council").checked=!!councilByAgent[agent];header();showTab("chat",false);try{await refresh()}catch(err){error(err)}}
+function showTab(tab,load=true){if(currentAgent==="attendant")tab="tools";currentTab=tab;header();for(const b of document.querySelectorAll(".tabs button")){const active=b.dataset.tab===tab;b.classList.toggle("active",active);b.setAttribute("aria-selected",String(active))}for(const name of ["chat","memory","tools","growth"])$(name+"-panel").hidden=name!==tab;if(load){if(tab!=="chat")$(tab+"-panel").replaceChildren(empty("Открываю раздел…"));else if(data?.view!=="chat")renderChat();refresh().catch(error)}else if(tab==="tools"&&!data)$(tab+"-panel").replaceChildren(empty("Открываю кабинет…"));else renderPanel()}
+async function selectAgent(agent){if(agent===currentAgent){if(agent==="attendant"&&currentTab!=="tools")showTab("tools");return}saveDraft();councilByAgent[currentAgent]=$("council").checked;currentAgent=agent;data=null;for(const tab of ["memory","tools","growth"])$(tab+"-panel").replaceChildren();status();$("message").value=drafts[agent]??readDraft(agent);$("council").checked=!!councilByAgent[agent];header();showTab(agent==="attendant"?"tools":"chat",false);try{await refresh()}catch(err){error(err)}}
 function empty(text){return e("div","empty",text)}
 function tag(text,cls=""){return e("span","tag "+cls,text)}
 function panelHeading(title,description,action){const div=e("div","panel-heading"),copy=append(e("div"),e("h3","",title),e("p","",description));return append(div,copy,action)}
@@ -276,7 +280,6 @@ function renderTools(){
 }
 $("settings").addEventListener("click",configure);$("modal-close").addEventListener("click",()=>{closeModal();header()});$("modal").addEventListener("cancel",()=>{modalVersion++;header()});
 for(const b of document.querySelectorAll("[data-agent]"))b.addEventListener("click",()=>selectAgent(b.dataset.agent));
-$("attendant-desk").addEventListener("click",async()=>{await selectAgent("attendant");if(currentAgent==="attendant")showTab("tools")});
 for(const b of document.querySelectorAll(".tabs button"))b.addEventListener("click",()=>showTab(b.dataset.tab));
 async function start(){try{const session=await api("/api/session");csrf=session.csrf;if(!csrf)throw Error("Не удалось получить локальную сессию");$("message").value=readDraft(currentAgent);await refresh()}catch(err){error(err);header()}}
 start();

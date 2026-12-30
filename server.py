@@ -42,6 +42,8 @@ class Application:
     def state(self, agent, view="full"):
         if view not in ("full","chat","memory","growth","tools"):
             raise ValueError("Неизвестный раздел.")
+        if agent=="attendant" and view!="full":
+            view="tools"
         conversation=self.chat.state(agent) if view in ("chat","full") else self.chat.profile(agent)
         if view!="full":
             # The message list already contains actual questions and answers.

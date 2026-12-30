@@ -1,6 +1,7 @@
 """Private, local-first work tools. No background requests or external storage."""
 from __future__ import annotations
 
+import calendar as _calendar
 import csv
 import html
 import io
@@ -14,12 +15,20 @@ import urllib.request
 from contextlib import contextmanager, closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
+from production_calendar import day_info as production_day, period_summary as production_summary
 
 SUPERVISORS = ("empress", "elder", "younger")
 ATTENDANT = "attendant"
 AGENTS = (*SUPERVISORS, ATTENDANT)
 CALENDAR_DAY_LIMIT = 40
 CALENDAR_QUEUE_LIMIT = 100
+CALENDAR_MONTH_DAY_LIMIT = 20
+CALENDAR_MONTH_TOTAL_LIMIT = 240
+_CALENDAR_FIELDS = """id,title,note,due_at,priority,status,created_at,updated_at,completed_at,
+                       assigned_by,assigned_at"""
+_CALENDAR_NOTE = ("Локальный календарь по срокам реальных поручений и личных задач. "
+                  "Без внешних календарей и фоновых уведомлений. Просроченные задачи "
+                  "могут также быть в выбранных днях.")
 STATES = ("open", "in_progress", "done", "cancelled")
 PRIORITIES = ("low", "normal", "high")
 DOCUMENT_LIMIT = 48_000
@@ -101,6 +110,22 @@ def _calendar_start(value, today):
     except ValueError:
         raise ValueError("Неверная дата начала календаря") from None
     return start
+
+
+def _calendar_year_value(value, today):
+    if value is None:
+        return today.year
+    if type(value) is not int or not 1900 <= value <= 2200:
+        raise ValueError("Год календаря должен быть числом от 1900 до 2200")
+    return value
+
+
+def _calendar_month_value(value, today):
+    if value is None:
+        return today.month
+    if type(value) is not int or not 1 <= value <= 12:
+        raise ValueError("Месяц календаря должен быть числом от 1 до 12")
+    return value
 
 
 def _priority(value):
@@ -357,12 +382,20 @@ class WorkTools:
         stamp = _iso(now)
         if action == "report":
             return self.report(agent,data.get("period"),data.get("offset_minutes",600))
-        if action == "calendar":
-            if agent != ATTENDANT:
-                raise ValueError("Календарь личной горничной доступен только Аяри")
-            if set(data)-{"action","start_date","offset_minutes"}:
+        if action in ("calendar","calendar_month","calendar_year"):
+            self._calendar_access(agent)
+            offset=data.get("offset_minutes",600)
+            if action=="calendar":
+                if set(data)-{"action","start_date","offset_minutes"}:
+                    raise ValueError("Неизвестный параметр календаря")
+                return self.calendar(agent,data.get("start_date"),offset)
+            if action=="calendar_month":
+                if set(data)-{"action","year","month","offset_minutes"}:
+                    raise ValueError("Неизвестный параметр календаря")
+                return self.calendar_month(agent,data.get("year"),data.get("month"),offset)
+            if set(data)-{"action","year","offset_minutes"}:
                 raise ValueError("Неизвестный параметр календаря")
-            return self.calendar(agent,data.get("start_date"),data.get("offset_minutes",600))
+            return self.calendar_year(agent,data.get("year"),offset)
         if action in ("task_add","task_update","task_delete","task_assign") and any(
                 k in data for k in ("assigned_by","assigned_at","assignee","target","owner","agent")):
             raise ValueError("Исполнитель и источник поручения задаются системой")
@@ -468,57 +501,150 @@ class WorkTools:
                 return {"deleted":item}
         raise ValueError("Неизвестное действие")
 
-    def calendar(self, agent, start_date=None, offset_minutes=600):
+    @staticmethod
+    def _calendar_access(agent):
         _agent(agent)
         if agent != ATTENDANT:
             raise ValueError("Календарь личной горничной доступен только Аяри")
-        tz=_offset(offset_minutes)
-        now=_now()
-        today=now.astimezone(tz).date()
-        start=_calendar_start(start_date,today)
-        days=[]
-        truncated=False
-        fields="""id,title,note,due_at,priority,status,created_at,updated_at,completed_at,
-                  assigned_by,assigned_at"""
-        with self.db() as conn:
-            # One read snapshot keeps displayed counts and task lists consistent
-            # if another local action updates a task during the calendar query.
-            conn.execute("BEGIN")
-            for n in range(7):
-                day=start+timedelta(days=n)
-                begin=datetime.combine(day,datetime.min.time(),tzinfo=tz)
-                end=begin+timedelta(days=1)
-                args=(ATTENDANT,_iso(begin),_iso(end))
-                where="agent=? AND due_at>=? AND due_at<?"
-                count=conn.execute(f"SELECT COUNT(*) FROM work_tasks WHERE {where}",args).fetchone()[0]
-                rows=conn.execute(f"""SELECT {fields} FROM work_tasks WHERE {where}
-                       ORDER BY due_at,id LIMIT ?""",args+(CALENDAR_DAY_LIMIT,)).fetchall()
-                tasks=[self._task(r,now) for r in rows]
-                days.append({"date":day.isoformat(),"tasks":tasks,"count":count})
-                truncated=truncated or count>len(tasks)
-            where= "agent=? AND status IN ('open','in_progress')"
-            undated_count=conn.execute(f"SELECT COUNT(*) FROM work_tasks WHERE {where} AND due_at IS NULL",
-                                      (ATTENDANT,)).fetchone()[0]
-            undated_rows=conn.execute(f"""SELECT {fields} FROM work_tasks WHERE {where}
+
+    @staticmethod
+    def _calendar_bounds(start, length, tz):
+        begin=datetime.combine(start,datetime.min.time(),tzinfo=tz)
+        return _iso(begin),_iso(begin+timedelta(days=length))
+
+    def _calendar_counts(self,conn,start,length,tz,offset_minutes):
+        # A single scoped aggregate query for the entire requested period.
+        begin,end=self._calendar_bounds(start,length,tz)
+        rows=conn.execute("""SELECT date(due_at,?) AS day, COUNT(*) AS count,
+                   SUM(status IN ('open','in_progress')) AS active_count,
+                   SUM(status='done') AS done_count,
+                   SUM(status='cancelled') AS cancelled_count
+                FROM work_tasks WHERE agent=? AND due_at>=? AND due_at<?
+                GROUP BY day""",(f"{offset_minutes:+d} minutes",ATTENDANT,begin,end)).fetchall()
+        return {r["day"]:{"count":r["count"],"active_count":r["active_count"],
+                         "done_count":r["done_count"],"cancelled_count":r["cancelled_count"]} for r in rows}
+
+    @staticmethod
+    def _calendar_day(day,counts):
+        key=day.isoformat()
+        return {"date":key, **counts.get(key,{"count":0,"active_count":0,"done_count":0,"cancelled_count":0}),
+                "production":production_day(day)}
+
+    def _calendar_queues(self,conn,now,details):
+        where="agent=? AND status IN ('open','in_progress')"
+        undated_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
+                AND due_at IS NULL""",(ATTENDANT,)).fetchone()[0]
+        args=(ATTENDANT,_iso(now))
+        overdue_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
+                AND due_at IS NOT NULL AND due_at<?""",args).fetchone()[0]
+        result={"undated_count":undated_count,"overdue_count":overdue_count}
+        if details:
+            undated_rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
                     AND due_at IS NULL ORDER BY CASE priority WHEN 'high' THEN 0
                     WHEN 'normal' THEN 1 ELSE 2 END,id DESC LIMIT ?""",
                     (ATTENDANT,CALENDAR_QUEUE_LIMIT)).fetchall()
-            args=(ATTENDANT,_iso(now))
-            overdue_count=conn.execute(f"""SELECT COUNT(*) FROM work_tasks WHERE {where}
-                    AND due_at IS NOT NULL AND due_at<?""",args).fetchone()[0]
-            overdue_rows=conn.execute(f"""SELECT {fields} FROM work_tasks WHERE {where}
+            overdue_rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
                     AND due_at IS NOT NULL AND due_at<? ORDER BY due_at,id LIMIT ?""",
                     args+(CALENDAR_QUEUE_LIMIT,)).fetchall()
             undated=[self._task(r,now) for r in undated_rows]
             overdue=[self._task(r,now) for r in overdue_rows]
-            truncated=truncated or undated_count>len(undated) or overdue_count>len(overdue)
-        return {"start_date":start.isoformat(),"end_date":days[-1]["date"],
-                "offset_minutes":offset_minutes,"today":today.isoformat(),"days":days,
-                "undated":undated,"overdue":overdue,"undated_count":undated_count,
-                "overdue_count":overdue_count,"truncated":truncated,
-                "note":"Локальный календарь по срокам реальных поручений и личных задач. "
-                       "Без внешних календарей и фоновых уведомлений. Просроченные задачи "
-                       "могут также быть в выбранных днях."}
+            result.update(undated=undated,overdue=overdue)
+        return result
+
+    def _calendar_range(self,start,length,now,tz,offset_minutes,view,day_limit,total_limit):
+        days=[]
+        remaining=total_limit
+        truncated=False
+        with self.db() as conn:
+            # One read snapshot keeps aggregate counts and details consistent.
+            conn.execute("BEGIN")
+            counts=self._calendar_counts(conn,start,length,tz,offset_minutes)
+            for n in range(length):
+                day=start+timedelta(days=n)
+                item=self._calendar_day(day,counts)
+                take=min(day_limit,remaining)
+                rows=[]
+                if take and item["count"]:
+                    begin,end=self._calendar_bounds(day,1,tz)
+                    rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks
+                        WHERE agent=? AND due_at>=? AND due_at<?
+                        ORDER BY due_at,id LIMIT ?""",(ATTENDANT,begin,end,take)).fetchall()
+                item["tasks"]=[self._task(r,now) for r in rows]
+                item["truncated"]=item["count"]>len(rows)
+                remaining-=len(rows)
+                truncated=truncated or item["truncated"]
+                days.append(item)
+            queues=self._calendar_queues(conn,now,details=True)
+            truncated=(truncated or queues["undated_count"]>len(queues["undated"])
+                       or queues["overdue_count"]>len(queues["overdue"]))
+        end=start+timedelta(days=length-1)
+        return {"view":view,"start_date":start.isoformat(),"end_date":end.isoformat(),
+                "offset_minutes":offset_minutes,"today":now.astimezone(tz).date().isoformat(),
+                "days":days,"task_count":sum(d["count"] for d in days),
+                "active_count":sum(d["active_count"] for d in days),
+                "done_count":sum(d["done_count"] for d in days),
+                "cancelled_count":sum(d["cancelled_count"] for d in days),
+                "production":production_summary(start,end),**queues,"truncated":truncated,
+                "note":_CALENDAR_NOTE}
+
+    def calendar(self, agent, start_date=None, offset_minutes=600):
+        self._calendar_access(agent)
+        tz=_offset(offset_minutes)
+        now=_now()
+        today=now.astimezone(tz).date()
+        start=_calendar_start(start_date,today)
+        return self._calendar_range(start,7,now,tz,offset_minutes,"week",
+                                    CALENDAR_DAY_LIMIT,CALENDAR_DAY_LIMIT*7)
+
+    def calendar_month(self,agent,year=None,month=None,offset_minutes=600):
+        self._calendar_access(agent)
+        tz=_offset(offset_minutes)
+        now=_now()
+        today=now.astimezone(tz).date()
+        year=_calendar_year_value(year,today)
+        month=_calendar_month_value(month,today)
+        start=date(year,month,1)
+        length=_calendar.monthrange(year,month)[1]
+        result=self._calendar_range(start,length,now,tz,offset_minutes,"month",
+                                    CALENDAR_MONTH_DAY_LIMIT,CALENDAR_MONTH_TOTAL_LIMIT)
+        result.update(year=year,month=month)
+        if result["truncated"]:
+            result["note"]+=" Часть подробностей скрыта по лимиту; количества полные. Откройте нужную неделю."
+        return result
+
+    def calendar_year(self,agent,year=None,offset_minutes=600):
+        self._calendar_access(agent)
+        tz=_offset(offset_minutes)
+        now=_now()
+        today=now.astimezone(tz).date()
+        year=_calendar_year_value(year,today)
+        start=date(year,1,1)
+        end=date(year,12,31)
+        length=(end-start).days+1
+        with self.db() as conn:
+            conn.execute("BEGIN")
+            counts=self._calendar_counts(conn,start,length,tz,offset_minutes)
+            queues=self._calendar_queues(conn,now,details=False)
+        months=[]
+        for month in range(1,13):
+            first=date(year,month,1)
+            last=date(year,month,_calendar.monthrange(year,month)[1])
+            days=[self._calendar_day(first+timedelta(days=n),counts)
+                  for n in range((last-first).days+1)]
+            months.append({"month":month,"start_date":first.isoformat(),"end_date":last.isoformat(),
+                           "task_count":sum(d["count"] for d in days),
+                           "active_count":sum(d["active_count"] for d in days),
+                           "done_count":sum(d["done_count"] for d in days),
+                           "cancelled_count":sum(d["cancelled_count"] for d in days),
+                           "production":production_summary(first,last),"days":days})
+        return {"view":"year","year":year,"start_date":start.isoformat(),"end_date":end.isoformat(),
+                "today":today.isoformat(),"offset_minutes":offset_minutes,"months":months,
+                "task_count":sum(m["task_count"] for m in months),
+                "active_count":sum(m["active_count"] for m in months),
+                "done_count":sum(m["done_count"] for m in months),
+                "cancelled_count":sum(m["cancelled_count"] for m in months),
+                **queues,"production":production_summary(start,end),"truncated":False,
+                "note":_CALENDAR_NOTE+" Годовой обзор содержит только количества задач, подробности в месяце или неделе."}
 
     def report(self,agent,period,offset_minutes=600):
         _agent(agent)

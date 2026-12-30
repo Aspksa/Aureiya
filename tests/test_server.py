@@ -148,10 +148,13 @@ class ServerTests(unittest.TestCase):
 
     def test_attendant_chat_memory_and_calendar_authority(self):
         self.post("/api/chat/configure",{"key":"test-only","model":"mock/free"})
-        p=self.post("/api/chat/preview",{"agent":"attendant","text":"Доброе утро"})["data"]
-        result=self.post("/api/chat/send",{"agent":"attendant","request_id":p["request_id"]})["data"]
-        self.assertEqual(result["status"],"complete")
-        self.assertTrue(self.get("/api/state?agent=attendant")["data"]["memory"]["records"])
+        with self.assertRaises(HTTPError) as err:
+            self.post("/api/chat/preview",{"agent":"attendant","text":"Доброе утро"})
+        self.assertEqual(err.exception.code,400)
+        state=self.get("/api/state?agent=attendant&view=chat")["data"]
+        self.assertEqual(state["view"],"tools")
+        self.assertNotIn("messages",state["conversation"])
+        self.assertFalse(self.get("/api/state?agent=attendant")["data"]["memory"]["records"])
         self.assertFalse(self.get("/api/state?agent=elder")["data"]["memory"]["records"])
         assigned=self.post("/api/tools/action",{"agent":"elder","action":"task_assign","title":"Подготовить завтрак","note":"Личное поручение","due_at":"2026-12-30T09:00:00+10:00","priority":"high"})["data"]
         self.assertEqual(assigned["assigned_by"],"elder")
