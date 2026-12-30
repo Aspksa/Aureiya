@@ -52,6 +52,7 @@ function syncComposer(){
 function header(){
  const desk=currentAgent==="attendant";
  document.body.classList.toggle("attendant-mode",desk);
+ ayariThemeApply();
  document.querySelector(".tabs").hidden=desk;
  $("model-indicator").hidden=desk;
  $("send").disabled=busy||!chatReady();

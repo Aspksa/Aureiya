@@ -73,7 +73,7 @@ def _publish(partial, directory, stamp):
     raise FileExistsError("Could not reserve a unique backup name")
 
 
-def backup(path):
+def backup(path, *, cancelled=None):
     """Return metadata for a newly created, integrity-checked SQLite snapshot.
 
     SQLite's online backup API reads a consistent committed snapshot, including
@@ -100,7 +100,7 @@ def backup(path):
         deadline = time.monotonic() + BACKUP_TIMEOUT
 
         def progress(status, remaining, total):
-            if time.monotonic() > deadline:
+            if (cancelled is not None and cancelled()) or time.monotonic() > deadline:
                 raise TimeoutError("SQLite backup deadline exceeded")
 
         with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=5)) as src:
@@ -108,7 +108,7 @@ def backup(path):
                 src.backup(dst, pages=128, progress=progress, sleep=0.05)
                 dst.commit()
                 # integrity_check may itself be large; bound that work too.
-                dst.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+                dst.set_progress_handler(lambda: int((cancelled is not None and cancelled()) or time.monotonic() > deadline), 10000)
                 # Publish a standalone main DB file, never rely on temporary
                 # -wal/-shm sidecars even when the source runs in WAL mode.
                 if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
@@ -116,6 +116,8 @@ def backup(path):
                 result = dst.execute("PRAGMA integrity_check").fetchall()
                 if result != [("ok",)]:
                     raise sqlite3.DatabaseError("Backup did not pass integrity_check")
+        if cancelled is not None and cancelled():
+            raise TimeoutError("Backup cancelled")
         # Complete and close all SQLite handles before renaming/linking the file.
         with partial.open("r+b") as f:
             os.fsync(f.fileno())

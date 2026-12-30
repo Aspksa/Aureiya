@@ -215,6 +215,24 @@ class Planner:
         if action=='revoke':
             return self._revoke(data)
         day=_strict_day(data.get('date'),local.date())
+        if action=='analytics':
+            days=data.get('days',14)
+            if type(days) is not int or days not in (14,30):
+                raise ValueError('Период аналитики: 14 или 30 дней')
+            duration=_duration(data.get('duration_minutes',30))
+            materialized=self._expand(day+timedelta(days=1),now)
+            with self.db() as c:
+                c.execute('BEGIN')
+                result=self._analytics(c,day,days,tz,now,offset,duration)
+            return self._apply_materialization(result,materialized)
+        if action=='queue':
+            # Current urgency uses the actual clock, not the selected view date.
+            # Materialize known near-term repeats even when browsing an older date.
+            materialized=self._expand(max(day+timedelta(days=1),local.date()+timedelta(days=2)),now)
+            with self.db() as c:
+                c.execute('BEGIN')
+                result=self._smart_queue(c,day,tz,now,offset)
+            return self._apply_materialization(result,materialized)
         if action=='priorities':
             materialized=self._expand(day+timedelta(days=1),now)
             with self.db() as c:
@@ -253,6 +271,11 @@ class Planner:
         result.update(recurrence_pending=pending,generated_occurrences=materialized['generated'])
         if pending:
             result['truncated']=True
+            if 'schedule_complete' in result:
+                result['schedule_complete']=False
+                for day_row in result.get('days',[]): day_row['incomplete']=True
+            if 'counts_complete' in result:
+                result['counts_complete']=False
             result['note']+=' Повторения ещё не полностью развёрнуты; расчёт неполный. Повторите запрос для следующей порции.'
             # Never recommend a slot whose absence of conflicts is unverified.
             if 'slots' in result:
@@ -657,3 +680,245 @@ class Planner:
             if row is None: raise ValueError('Урок времени не найден')
             c.execute('UPDATE aureiya_time_corrections SET active=0 WHERE id=? AND agent=?',(ident,ATTENDANT))
             return {'ok':True,'id':ident}
+
+    @staticmethod
+    def _minutes(seconds):
+        """Keep second-precision workload totals; do not truncate every day's minutes."""
+        return round(seconds/60,2)
+
+    @staticmethod
+    def _overlap_stats(events):
+        occupied=overlap=excess=groups=0
+        active=0;last=None;in_overlap=False
+        for point,delta in sorted(events.items()):
+            if last is not None and point>last:
+                length=point-last
+                if active>0:
+                    occupied+=length
+                if active>1:
+                    overlap+=length
+                    excess+=(active-1)*length
+                    if not in_overlap:
+                        groups+=1
+                    in_overlap=True
+                else:
+                    in_overlap=False
+            active+=delta;last=point
+        return occupied,overlap,excess,groups
+
+    def _analytics(self,c,day,days,tz,now,offset,duration):
+        """Exact local aggregates, bounded period, no arbitrary row truncation.
+
+        Completion timestamps are actual persisted currently-done task records.
+        Scheduled minutes are known planned allocations (including done), never
+        measured hours worked. Occupied is a union; overlap is wall-clock time
+        with >=2 simultaneous task intervals. Estimated minutes are distinct,
+        for active unplaced date/deadline-only tasks on the respective day.
+        """
+        first=day-timedelta(days=days-1)
+        begin=datetime.combine(first,time.min,tz)
+        end=datetime.combine(day+timedelta(days=1),time.min,tz)
+        begin_epoch=int(begin.timestamp());end_epoch=int(end.timestamp())
+        day_rows=[];events=[]
+        today=now.astimezone(tz).date()
+        for n in range(days):
+            current=first+timedelta(days=n)
+            day_rows.append({'date':current.isoformat(),'completed_count':0,'scheduled_count':0,
+                             'scheduled_seconds':0,'occupied_seconds':0,'overlap_seconds':0,
+                             'overlap_excess_seconds':0,'estimated_minutes':0,'unplaced_count':0,
+                             'conflict_count':0,'incomplete':False,'completion_future':current>today})
+            events.append({})
+        # One scan of actual known intervals over the whole selected range. Only
+        # scalar times/IDs cross SQL, no private task text. Each interval touches
+        # at most eight local calendar days (maximum validated duration: 7 days).
+        valid="typeof(duration_minutes)='integer' AND duration_minutes BETWEEN 1 AND 10080 AND strftime('%s',start_at) IS NOT NULL"
+        where="agent=? AND status IN ('open','in_progress','done') AND start_at IS NOT NULL"
+        invalid=c.execute(f'''SELECT COUNT(*) FROM work_tasks WHERE {where} AND NOT COALESCE(({valid}),0)''',(ATTENDANT,)).fetchone()[0]
+        # Missing start with unexpected stored duration also cannot be placed reliably.
+        invalid+=c.execute("""SELECT COUNT(*) FROM work_tasks WHERE agent=? AND status IN ('open','in_progress','done')
+            AND start_at IS NULL AND duration_minutes IS NOT NULL""",(ATTENDANT,)).fetchone()[0]
+        rows=c.execute(f'''SELECT CAST(strftime('%s',start_at) AS INTEGER) AS start_sec,duration_minutes
+            FROM work_tasks WHERE {where} AND {valid}
+            AND CAST(strftime('%s',start_at) AS INTEGER)<?
+            AND CAST(strftime('%s',start_at) AS INTEGER)+duration_minutes*60>?''',
+            (ATTENDANT,end_epoch,begin_epoch))
+        scheduled_unique=0
+        for row in rows:
+            lo=max(begin_epoch,row['start_sec']);hi=min(end_epoch,row['start_sec']+row['duration_minutes']*60)
+            if hi<=lo:
+                continue
+            scheduled_unique+=1
+            first_index=(lo-begin_epoch)//86400;last_index=(hi-1-begin_epoch)//86400
+            for i in range(first_index,last_index+1):
+                a=max(lo,begin_epoch+i*86400);b=min(hi,begin_epoch+(i+1)*86400)
+                if b<=a:continue
+                day_rows[i]['scheduled_count']+=1
+                day_rows[i]['scheduled_seconds']+=b-a
+                bucket=events[i]
+                bucket[a]=bucket.get(a,0)+1
+                bucket[b]=bucket.get(b,0)-1
+        # Fixed offset in SQL, matching the API's explicit offset. All-day dates
+        # remain their literal owner-calendar (UTC+10) date.
+        shift=f'{offset:+d} minutes'
+        completed=c.execute('''SELECT date(completed_at,?) AS day,COUNT(*) AS n FROM work_tasks
+            WHERE agent=? AND status='done' AND completed_at>=? AND completed_at<? AND completed_at<=?
+            GROUP BY day''',(shift,ATTENDANT,_iso(begin),_iso(end),_iso(now))).fetchall()
+        for row in completed:
+            if row['day']:
+                idx=(date.fromisoformat(row['day'])-first).days
+                if 0<=idx<days: day_rows[idx]['completed_count']=row['n']
+        unplaced=c.execute('''SELECT COALESCE(all_day_date,date(due_at,?)) AS day,COUNT(*) AS n
+            FROM work_tasks WHERE agent=? AND status IN ('open','in_progress') AND start_at IS NULL
+            AND ((due_at>=? AND due_at<?) OR (all_day_date>=? AND all_day_date<=?)) GROUP BY day''',
+            (shift,ATTENDANT,_iso(begin),_iso(end),first.isoformat(),day.isoformat())).fetchall()
+        for row in unplaced:
+            if row['day']:
+                idx=(date.fromisoformat(row['day'])-first).days
+                if 0<=idx<days:
+                    day_rows[idx]['unplaced_count']=row['n']
+                    # No valid metadata has a duration without a scheduled start;
+                    # use the explicitly requested estimate for each unplaced task.
+                    day_rows[idx]['estimated_minutes']=duration*row['n']
+        second_fields=('scheduled_seconds','occupied_seconds','overlap_seconds','overlap_excess_seconds')
+        for i,row in enumerate(day_rows):
+            occupied,overlap,excess,groups=self._overlap_stats(events[i])
+            row.update(occupied_seconds=occupied,overlap_seconds=overlap,overlap_excess_seconds=excess,
+                       conflict_count=groups,incomplete=bool(invalid))
+            for field in second_fields:
+                row[field.replace('_seconds','_minutes')]=self._minutes(row[field])
+        totals={key:sum(row[key] for row in day_rows) for key in ('completed_count','scheduled_count',
+                'unplaced_count','estimated_minutes','conflict_count',*second_fields)}
+        totals.update(completed_days=sum(row['completed_count']>0 for row in day_rows),
+                      scheduled_unique_count=scheduled_unique,
+                      undated_active_count=c.execute("""SELECT COUNT(*) FROM work_tasks WHERE agent=?
+                          AND status IN ('open','in_progress') AND start_at IS NULL AND due_at IS NULL AND all_day_date IS NULL""",
+                          (ATTENDANT,)).fetchone()[0])
+        for field in second_fields:
+            totals[field.replace('_seconds','_minutes')]=self._minutes(totals[field])
+        # Distinguish invalid source data from response truncation. All counts
+        # of valid intervals are exact; unknown invalid allocations are excluded.
+        return {'date':day.isoformat(),'start_date':first.isoformat(),'end_date':day.isoformat(),
+                'today':today.isoformat(),'period_days':days,'offset_minutes':offset,'days':day_rows,
+                'totals':totals,'duration_minutes':duration,'invalid_count':invalid,'truncated':bool(invalid),
+                'schedule_complete':not bool(invalid),'completion_through':min(day,today).isoformat(),
+                'note':('Выполнено — текущее состояние «выполнено» и сохранённая дата завершения; не история всех смен статуса. '
+                    'Будущие дни не являются результатом работы. Известные интервалы — запланированная, не измеренная продолжительность работы; отменённые и удалённые задачи не учитываются. '
+                    'Занятость объединяет интервалы, перекрытие — время с двумя и более интервалами; сумма минут расписания может быть выше занятости. '
+                    'Оценка относится только к активным делам без начала, но с датой/сроком; задачи без даты не распределены. '
+                    'Количество интервалов по дням может включать одну многодневную задачу несколько раз. '
+                    'Даты «на весь день» относятся к UTC+10. Внешние календари не подключены.'+
+                    (' Есть некорректные интервалы, поэтому известная нагрузка неполна.' if invalid else ''))}
+
+    def _smart_queue(self,c,day,tz,now,offset):
+        """Independent local triage. No inferred dependencies or automatic changes.
+
+        Overdue first, then imminent (24 hours), then other actionable work,
+        future dated work, and undated tasks. Actual overlapping scheduled
+        intervals are a distinct blocked/conflict group, never guessed blockers.
+        """
+        stamp=_iso(now); owner_today=now.astimezone(_tz(600)).date().isoformat()
+        soon=_iso(now+timedelta(hours=24))
+        soon_owner=(now+timedelta(hours=24)).astimezone(_tz(600)).date().isoformat()
+        selected_begin,selected_end=_day_bounds(day,tz)
+        # Scoped metadata only. Compute exact overlaps via SQL EXISTS, using
+        # integer Unix seconds so touching appointments never conflict.
+        valid="typeof(duration_minutes)='integer' AND duration_minutes BETWEEN 1 AND 10080 AND strftime('%s',start_at) IS NOT NULL"
+        active_sql=f'''WITH scoped AS (
+            SELECT id,title,due_at,priority,status,created_at,updated_at,completed_at,assigned_by,
+                all_day_date,start_at,duration_minutes,
+                CASE WHEN start_at IS NOT NULL AND ({valid}) THEN CAST(strftime('%s',start_at) AS INTEGER) END AS start_sec,
+                CASE WHEN start_at IS NOT NULL AND ({valid}) THEN CAST(strftime('%s',start_at) AS INTEGER)+duration_minutes*60 END AS end_sec,
+                ((due_at IS NOT NULL AND due_at<?) OR (all_day_date IS NOT NULL AND all_day_date<?)) AS late,
+                ((due_at IS NOT NULL AND due_at<=?) OR (start_at IS NOT NULL AND start_at<=?)
+                    OR (all_day_date IS NOT NULL AND all_day_date<=?)) AS near,
+                ((due_at IS NOT NULL AND due_at>=? AND due_at<?) OR all_day_date=?
+                    OR (start_at IS NOT NULL AND start_at>=? AND start_at<?)) AS selected_day
+            FROM work_tasks WHERE agent=? AND status IN ('open','in_progress')
+        ), classified AS (
+            SELECT s.*,
+                CASE WHEN (s.start_at IS NOT NULL OR s.duration_minutes IS NOT NULL) AND s.start_sec IS NULL THEN 1 ELSE 0 END AS invalid_schedule,
+                CASE WHEN s.start_sec IS NOT NULL THEN EXISTS(SELECT 1 FROM scoped peer
+                    WHERE peer.id<>s.id AND peer.start_sec<s.end_sec AND peer.end_sec>s.start_sec) ELSE 0 END AS overlap,
+                CASE WHEN s.late THEN 0 WHEN s.near THEN 1
+                    WHEN s.status='in_progress' THEN 2
+                    WHEN s.due_at IS NOT NULL OR s.all_day_date IS NOT NULL OR s.start_at IS NOT NULL THEN 3 ELSE 4 END AS urgency,
+                CASE WHEN s.start_at IS NOT NULL AND s.start_at>? THEN 0
+                    WHEN s.late OR s.near OR s.status='in_progress' THEN 1 ELSE 0 END AS ready
+            FROM scoped s
+        ), ranked AS (
+            SELECT *,CASE WHEN invalid_schedule OR overlap THEN 'blocked' WHEN urgency=0 THEN 'overdue'
+                WHEN urgency=1 THEN 'imminent'
+                WHEN urgency=2 THEN 'next' WHEN urgency=3 THEN 'future' ELSE 'unplaced' END AS queue_group,
+                CASE WHEN invalid_schedule OR overlap THEN 0 ELSE ready END AS actionable,
+                COALESCE(CAST(strftime('%s',due_at) AS INTEGER),
+                    CAST(strftime('%s',all_day_date||'T14:00:00+00:00') AS INTEGER),start_sec) AS deadline_key
+            FROM classified
+        )'''
+        params=(stamp,owner_today,soon,soon,soon_owner,_iso(selected_begin),_iso(selected_end),day.isoformat(),
+                _iso(selected_begin),_iso(selected_end),ATTENDANT,stamp)
+        order="urgency, deadline_key IS NULL,deadline_key,CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,id"
+        # Materialize metadata once in this private connection's temporary DB;
+        # repeated group and flat counts do not repeat the expensive overlap scan.
+        c.execute('CREATE TEMP TABLE aureiya_queue_snapshot AS '+active_sql+' SELECT * FROM ranked',params)
+        count_rows=c.execute('''SELECT queue_group,COUNT(*) AS n,SUM(actionable) AS actionable_count,
+            SUM(start_at IS NULL) AS unplaced_count FROM aureiya_queue_snapshot GROUP BY queue_group''').fetchall()
+        group_names=('overdue','imminent','next','future','unplaced','blocked')
+        counts={key:0 for key in group_names}
+        for row in count_rows:counts[row['queue_group']]=row['n']
+        total=sum(counts.values());actionable_count=sum(r['actionable_count'] or 0 for r in count_rows)
+        unplaced_count=sum(r['unplaced_count'] or 0 for r in count_rows)
+        # At most 100 globally ranked task rows plus 20 per category. Separate
+        # exact counts survive detail caps, and every category remains visible.
+        flat=c.execute(f'SELECT * FROM aureiya_queue_snapshot ORDER BY {order} LIMIT ?',(LIMIT,)).fetchall()
+        grouped=c.execute(f'''WITH paged AS (
+            SELECT *,ROW_NUMBER() OVER(PARTITION BY queue_group ORDER BY {order}) AS group_rank FROM aureiya_queue_snapshot
+        ) SELECT * FROM paged WHERE group_rank<=20 ORDER BY {order}''').fetchall()
+        cache={}
+        def render(row):
+            if row['id'] in cache:return cache[row['id']]
+            reasons=[];codes=[];peers=[];peer_count=0
+            if row['late']:reasons.append('Срок уже прошёл');codes.append('overdue')
+            elif row['near']:
+                reasons.append('Дата сегодня или завтра' if row['all_day_date'] else 'Срок или начало в ближайшие 24 часа');codes.append('imminent')
+            elif row['urgency']==3:reasons.append('Срок в будущем');codes.append('future_due')
+            if row['priority']=='high':reasons.append('Высокий приоритет');codes.append('high_priority')
+            if row['status']=='in_progress':reasons.append('Уже в работе');codes.append('in_progress')
+            if row['selected_day']:reasons.append('Относится к выбранному дню');codes.append('selected_day')
+            if row['invalid_schedule']:
+                reasons.append('Неполные данные интервала — проверь расписание');codes.append('invalid_schedule')
+            if row['overlap']:
+                reasons.append('Пересечение реальных активных интервалов — нужен выбор времени');codes.append('schedule_overlap')
+                peer_where=f'''agent=? AND status IN ('open','in_progress') AND id<>? AND start_at IS NOT NULL
+                    AND ({valid}) AND CAST(strftime('%s',start_at) AS INTEGER)<?
+                    AND CAST(strftime('%s',start_at) AS INTEGER)+duration_minutes*60>?'''
+                args=(ATTENDANT,row['id'],row['end_sec'],row['start_sec'])
+                peer_count=c.execute(f'SELECT COUNT(*) FROM work_tasks WHERE {peer_where}',args).fetchone()[0]
+                peers=[p[0] for p in c.execute(f'SELECT id FROM work_tasks WHERE {peer_where} ORDER BY start_at,id LIMIT 20',args)]
+            if row['start_at'] and row['start_at']>stamp:
+                reasons.append('Заданное начало ещё не наступило');codes.append('future_start')
+            if row['start_at'] is None:
+                reasons.append('Без интервала' if row['due_at'] or row['all_day_date'] else 'Без даты и времени');codes.append('unplaced')
+            if not reasons:reasons.append('Задача без срочного ограничения');codes.append('next')
+            value={**_public_task(row),'all_day_date':row['all_day_date'],'start_at':row['start_at'],
+                   'duration_minutes':row['duration_minutes'],'group':row['queue_group'],
+                   'urgency':('overdue','imminent','next','future','unplaced')[row['urgency']],
+                   'reason':' · '.join(reasons),'reason_codes':codes,'actionable':bool(row['actionable']),
+                   'overdue':bool(row['late']),'needs_time':row['start_at'] is None,
+                   'conflicts':peers,'conflict_count':peer_count,'conflicts_truncated':len(peers)<peer_count}
+            cache[row['id']]=value
+            return value
+        tasks=[render(row) for row in flat];groups={name:[] for name in group_names}
+        for row in grouped:groups[row['queue_group']].append(render(row))
+        # Exact first actionable entries, not just those in a truncated global list.
+        next_rows=c.execute(f'SELECT * FROM aureiya_queue_snapshot WHERE actionable=1 ORDER BY {order} LIMIT 12').fetchall()
+        next_actionable=[render(row) for row in next_rows]
+        return {'date':day.isoformat(),'offset_minutes':offset,'as_of':stamp,'imminent_hours':24,
+                'tasks':tasks,'groups':groups,'counts':counts,'total':total,
+                'actionable_count':actionable_count,'unplaced_count':unplaced_count,'next_actionable':next_actionable,'counts_complete':True,
+                'truncated':len(tasks)<total or any(len(groups[k])<counts[k] for k in group_names)
+                    or any(v['conflicts_truncated'] for v in cache.values()),
+                'note':('Сначала просроченное, затем ближайшие 24 часа и даты сегодня/завтра; значительно более поздний высокий приоритет не перескакивает срочные сроки. '
+                    'Будущее заданное начало не означает, что задачу можно выполнить сейчас. '
+                    'Пересечения реальных интервалов и некорректные интервалы требуют выбора владельца; иных зависимостей система не предполагает. '
+                    'Без интервала — признак необходимости планирования, в том числе у срочных дел. '
+                    'Очередь ничего не переносит и не меняет приоритеты. Количества относятся к материализованным задачам; подробности ограничены.')}

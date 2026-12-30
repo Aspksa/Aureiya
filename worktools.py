@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from production_calendar import day_info as production_day, period_summary as production_summary
 import ayari_tasks as ayari
+import ayari_trash as trash
 
 SUPERVISORS = ("empress", "elder", "younger")
 ATTENDANT = "attendant"
@@ -300,6 +301,7 @@ class WorkTools:
             conn.execute("""CREATE INDEX IF NOT EXISTS work_tasks_assignment
                 ON work_tasks(agent,assigned_by,status,due_at)""")
             ayari.migrate(conn)
+            trash.migrate(conn)
 
     @contextmanager
     def db(self):
@@ -363,8 +365,9 @@ class WorkTools:
             overview=self._overview(conn,now) if agent=="empress" else []
             report_data=bool(documents or tasks or assigned_tasks or findings or any(x["open"] or x["done"] for x in overview))
             notifications,notification_count=ayari.pending_reminders(conn,now) if agent==ATTENDANT else ([],0)
+            trash_count=conn.execute("SELECT COUNT(*) FROM work_task_trash").fetchone()[0] if agent==ATTENDANT else 0
             return {"documents":documents,"tasks":tasks,"assigned_tasks":assigned_tasks,"findings":findings,
-                    "notifications":notifications,"notification_count":notification_count,
+                    "trash_count":trash_count,"notifications":notifications,"notification_count":notification_count,
                     "recurrence_pending":expansion["pending"],
                     "reminders":{"due":due,"overdue":overdue,"count":due+overdue,"offset_minutes":600},
                     "overview":overview,
@@ -408,8 +411,23 @@ class WorkTools:
             raise ValueError("Исполнитель и источник поручения задаются системой")
         with self.db() as conn:
             if action in ("task_add","task_update","task_delete","task_assign","task_checklist_toggle",
-                          "recurrence_stop","reminder_ack"):
+                          "recurrence_stop","reminder_ack","task_trash_restore","task_trash_purge"):
                 conn.execute("BEGIN IMMEDIATE")
+            if action in ("task_trash_list","task_trash_restore","task_trash_purge"):
+                self._calendar_access(agent)
+                if action=="task_trash_list":
+                    if set(data)-{"action","limit","offset"}:
+                        raise ValueError("Неизвестный параметр корзины")
+                    conn.execute("BEGIN")
+                    return trash.list_trash(conn,now,data.get("limit",50),data.get("offset",0))
+                item=_id(data)
+                if action=="task_trash_restore":
+                    if set(data)-{"action","id"}:
+                        raise ValueError("Неизвестный параметр восстановления")
+                    return trash.restore(conn,item,now)
+                if set(data)-{"action","id","confirm"}:
+                    raise ValueError("Неизвестный параметр удаления из корзины")
+                return trash.purge(conn,item,data.get("confirm"))
             if action in ("task_history","task_checklist_toggle","recurrence_stop","reminder_ack"):
                 self._calendar_access(agent)
                 if action=="task_history":
@@ -547,8 +565,9 @@ class WorkTools:
                 if action=="task_delete":
                     if set(data)-{"action","id"}:
                         raise ValueError("Неизвестный параметр удаления")
-                    # An occurrence's series cursor remains advanced. Deleting
-                    # one task cannot cause it to be generated again.
+                    if agent==ATTENDANT:
+                        return trash.move_to_trash(conn,row,stamp)
+                    # Other agents retain the existing hard-delete behavior.
                     conn.execute("DELETE FROM work_task_reminders WHERE task_id=?", (item,))
                     conn.execute("DELETE FROM work_tasks WHERE id=? AND agent=?", (item,agent))
                     return {"deleted":item}
@@ -676,6 +695,17 @@ class WorkTools:
                 truncated=truncated or item["truncated"]
                 days.append(item)
             queues=self._calendar_queues(conn,now,details=True)
+            spanning={}
+            if view=="week":
+                begin,_=self._calendar_bounds(start,length,tz)
+                where="""agent=? AND all_day_date IS NULL AND start_at IS NOT NULL
+                         AND duration_minutes IS NOT NULL AND start_at<? AND due_at>?"""
+                args=(ATTENDANT,begin,begin)
+                count=conn.execute(f"SELECT COUNT(*) FROM work_tasks WHERE {where}",args).fetchone()[0]
+                rows=conn.execute(f"""SELECT {_CALENDAR_FIELDS} FROM work_tasks WHERE {where}
+                       ORDER BY start_at,id LIMIT 100""",args).fetchall()
+                spanning={"spanning_tasks":[self._task(r,now,conn) for r in rows],
+                          "spanning_count":count,"spanning_truncated":count>len(rows)}
             truncated=(truncated or queues["undated_count"]>len(queues["undated"])
                        or queues["overdue_count"]>len(queues["overdue"]))
         end=start+timedelta(days=length-1)
@@ -685,7 +715,7 @@ class WorkTools:
                 "active_count":sum(d["active_count"] for d in days),
                 "done_count":sum(d["done_count"] for d in days),
                 "cancelled_count":sum(d["cancelled_count"] for d in days),
-                "production":production_summary(start,end),**queues,"truncated":truncated,
+                "production":production_summary(start,end),**queues,**spanning,"truncated":truncated,
                 "recurrence_pending":expansion["pending"],"note":_CALENDAR_NOTE}
 
     def calendar(self, agent, start_date=None, offset_minutes=600):

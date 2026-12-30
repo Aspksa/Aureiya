@@ -1,0 +1,59 @@
+/* Time grid uses real saved timestamps. Event labels can be taller than a short
+   duration, but the translucent extent/point always retains correct geometry. */
+body.attendant-mode .attendant-layout.ayari-week-layout{grid-template-columns:minmax(0,1fr)}
+.ayari-week{--week-surface:var(--ayari-raised,#192b3c);--week-line:color-mix(in srgb,var(--muted,#a5b6c7) 20%,transparent);display:flex;flex-direction:column;gap:7px;min-width:0}
+.ayari-week-info{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;padding:0 2px}
+.ayari-week-info .fine{font-size:10px;color:var(--muted,#a5b6c7)}
+.ayari-week-limitation{padding:7px 10px;border:1px solid color-mix(in srgb,var(--ayari-orange,#f4b77f) 42%,transparent);border-radius:7px;color:var(--ayari-orange,#f4b77f);font-size:11px;line-height:1.45;margin:0}
+.ayari-week-scroll{min-width:0;max-width:100%;max-height:610px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid var(--week-line);border-radius:10px;background:var(--week-surface)}
+.ayari-week-board{min-width:0;isolation:isolate;position:relative}
+.ayari-week-head-stack{position:sticky;top:0;z-index:5;background:var(--week-surface);box-shadow:0 3px 8px #08121a40}
+.ayari-week-header-row,.ayari-week-all-day-row,.ayari-week-time-body{display:grid;grid-template-columns:var(--ayari-week-columns);width:100%;min-width:0}
+.ayari-week-header-row{border-bottom:1px solid var(--week-line)}
+.ayari-week-axis-head,.ayari-week-axis-all{position:sticky;left:0;z-index:3;display:flex;align-items:center;justify-content:center;text-align:center;padding:5px;color:var(--muted,#a5b6c7);font-size:10px;background:var(--week-surface);border-right:1px solid var(--week-line)}
+body.attendant-mode .ayari-week .attendant-day-cell.ayari-week-day{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:2px;min-width:0;min-height:70px;padding:8px 4px 5px;border:0;border-left:1px solid var(--week-line);border-bottom:2px solid transparent;border-radius:0;text-align:center}
+body.attendant-mode .ayari-week .attendant-day-cell.ayari-week-day.selected{border-bottom-color:var(--ayari-teal,#7fddc2);box-shadow:none}
+body.attendant-mode .ayari-week .attendant-day-cell.ayari-week-day.today:not(.selected){border-bottom-color:var(--ayari-teal,#7fddc2)}
+.ayari-week-day:focus-visible,.ayari-week-event-button:focus-visible,.ayari-week-all-day-task:focus-visible,.ayari-week-hour-add:focus-visible,.ayari-week-all-day-add:focus-visible{outline:2px solid var(--ayari-teal,#7fddc2);outline-offset:-2px;z-index:4}
+.ayari-week-weekday{font-size:11px;color:var(--muted,#a5b6c7);text-transform:capitalize;font-weight:600;letter-spacing:.3px}
+.ayari-week-date-row{display:flex;align-items:center;gap:4px;line-height:1}
+.ayari-week-date-row .attendant-day-number{font-size:22px;line-height:1.05;font-weight:650}
+.ayari-week-header-count{font-size:9px;color:var(--muted,#a5b6c7);min-height:11px;line-height:1.2}
+.ayari-week-all-day-row{border-bottom:1px solid var(--week-line);background:color-mix(in srgb,var(--week-surface) 86%,var(--ayari-teal,#7fddc2) 14%)}
+.ayari-week-all-day-cell{display:flex;flex-direction:column;gap:4px;min-width:0;min-height:33px;max-height:126px;overflow-y:auto;scrollbar-width:thin;border-left:1px solid var(--week-line);padding:4px}
+.ayari-week-all-day-task{min-width:0;font:500 10px/1.3 var(--sans);text-align:left;color:var(--ink,#e8eef5);border:1px solid color-mix(in srgb,var(--task-accent,#a5b6c7) 45%,transparent);border-left:3px solid var(--task-accent,#a5b6c7);background:color-mix(in srgb,var(--task-accent,#a5b6c7) 17%,var(--week-surface));padding:5px;border-radius:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
+.ayari-week-all-day-task.done{opacity:.55;text-decoration:line-through}
+.ayari-week-all-day-add{font-size:15px;line-height:1.15;padding:2px 6px;border-radius:5px;align-self:flex-end;color:var(--muted,#a5b6c7);min-width:22px;min-height:22px}
+.ayari-week-all-day-add:hover,.ayari-week-hour-add:hover{color:var(--ayari-teal,#7fddc2);background:color-mix(in srgb,var(--ayari-teal,#7fddc2) 14%,transparent)}
+.ayari-week-time-body{height:calc(24 * var(--ayari-week-hour-height));position:relative;align-items:stretch}
+.ayari-week-axis{position:sticky;left:0;z-index:3;background:var(--week-surface);border-right:1px solid var(--week-line);height:100%}
+.ayari-week-hour-label{height:var(--ayari-week-hour-height);display:flex;align-items:flex-start;justify-content:center;padding-top:5px;border-bottom:1px solid var(--week-line);font-variant-numeric:tabular-nums;font-size:10px;line-height:1.2;color:var(--muted,#a5b6c7)}
+.ayari-week-column{position:relative;min-width:0;height:100%;border-left:1px solid var(--week-line);background:color-mix(in srgb,var(--week-surface) 96%,var(--ink,#e8eef5) 4%)}
+.ayari-week-column.selected{background:color-mix(in srgb,var(--week-surface) 94%,var(--ayari-teal,#7fddc2) 6%)}
+.ayari-week-hour{height:var(--ayari-week-hour-height);position:relative;border-bottom:1px solid var(--week-line)}
+.ayari-week-hour:after{content:"";position:absolute;top:50%;left:0;right:0;border-top:1px dashed color-mix(in srgb,var(--muted,#a5b6c7) 11%,transparent);pointer-events:none}
+.ayari-week-hour-add{position:absolute;right:3px;top:3px;z-index:1;opacity:0;width:23px;height:23px;border-radius:4px;font-size:16px;line-height:1;color:var(--muted,#a5b6c7)}
+.ayari-week-hour:hover .ayari-week-hour-add,.ayari-week-hour-add:focus-visible{opacity:1}
+.ayari-week-hour.attendant-drop-ready{opacity:1;box-shadow:inset 0 0 0 1px var(--ayari-orange,#f4b77f)}
+.ayari-week-events{position:absolute;inset:0;pointer-events:none;z-index:2}
+.ayari-week-event-position{position:absolute;box-sizing:border-box;min-width:0;pointer-events:none}
+.ayari-week-extent{position:absolute;top:0;bottom:0;left:2px;right:2px;border-left:3px solid var(--task-accent,#a5b6c7);background:color-mix(in srgb,var(--task-accent,#a5b6c7) 19%,var(--week-surface));border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--task-accent,#a5b6c7) 35%,transparent);pointer-events:none}
+.ayari-week-event-button{position:absolute;pointer-events:auto;top:0;left:7px;right:3px;width:calc(100% - 10px);display:flex;flex-direction:column;gap:2px;align-items:flex-start;min-width:0;min-height:22px;height:100%;overflow:hidden;padding:4px 5px;color:var(--ink,#e8eef5);text-align:left;background:transparent;border:0;border-radius:4px;border-left:3px solid transparent;line-height:1.15}
+.ayari-week-event-button:hover{background:color-mix(in srgb,var(--task-accent,#a5b6c7) 29%,var(--week-surface))}
+.ayari-week-event-time{font-size:10px;color:var(--task-accent,#a5b6c7);font-weight:600;white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden;font-variant-numeric:tabular-nums}
+.ayari-week-event-title{font-size:11px;font-weight:550;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.ayari-week-event-button.short-label,.ayari-week-event-button.deadline-label{height:22px;min-height:22px;flex-direction:row;align-items:center;gap:4px;padding:2px 4px;background:color-mix(in srgb,var(--task-accent,#a5b6c7) 15%,var(--week-surface));border:1px solid color-mix(in srgb,var(--task-accent,#a5b6c7) 35%,transparent)}
+.ayari-week-event-button.short-label .ayari-week-event-time,.ayari-week-event-button.deadline-label .ayari-week-event-time{flex:none;font-size:9px}
+.ayari-week-event-button.short-label .ayari-week-event-title,.ayari-week-event-button.deadline-label .ayari-week-event-title{font-size:10px}
+.ayari-week-deadline-marker{position:absolute;left:0;right:0;top:0;border-top:1px dashed var(--task-accent,#a5b6c7);z-index:1}
+.ayari-week-deadline-marker:before{content:"";position:absolute;top:-3px;left:2px;width:6px;height:6px;border-radius:50%;background:var(--task-accent,#a5b6c7)}
+.ayari-week-event-button.deadline-label{left:8px;right:3px;width:calc(100% - 11px);background:var(--week-surface);border-left:2px dashed var(--task-accent,#a5b6c7)}
+.ayari-week-event-button.done,.ayari-week-event-button.cancelled{opacity:.55;text-decoration:line-through}
+.ayari-week-event-button.dragging,.ayari-week-all-day-task.dragging{opacity:.55}
+.ayari-now-hour{position:relative}
+.ayari-now-line{position:absolute;height:0;left:0;right:0;border-top:2px solid var(--ayari-rose,#f3a5aa);z-index:4;pointer-events:none;filter:drop-shadow(0 1px 2px #08121a80)}
+.ayari-now-dot{position:absolute;width:8px;height:8px;left:-3px;top:-5px;border:1px solid var(--week-surface,#192b3c);border-radius:50%;background:var(--ayari-rose,#f3a5aa)}
+.ayari-now-clock{position:absolute;right:3px;top:-17px;font-size:9px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ayari-rose,#f3a5aa);background:var(--week-surface,#162535);border:1px solid color-mix(in srgb,var(--ayari-rose,#f3a5aa) 60%,transparent);border-radius:4px;padding:1px 4px}
+.attendant-hour-slot>.ayari-now-line{left:2px;right:3px;z-index:3}
+@media(max-width:900px){.ayari-week-scroll{max-height:530px}.ayari-week-info .fine{font-size:9px}}
+@media(prefers-reduced-motion:reduce){.ayari-week *, .ayari-now-line{transition:none!important}}

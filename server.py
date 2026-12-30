@@ -15,6 +15,7 @@ from memory import Memory
 from worktools import WorkTools
 from ayari_planning import Planner
 from ayari_backup import backup
+from ayari_autobackup import AutoBackup
 from ayari_delegation import delegation_preview
 
 ROOT = Path(__file__).resolve().parent
@@ -25,7 +26,7 @@ MIMES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".woff2": "font/woff2"}
 
 class Application:
-    def __init__(self, path, provider=None, catalog_provider=None, stream_provider=None):
+    def __init__(self, path, provider=None, catalog_provider=None, stream_provider=None, *, automatic_backups=False):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.chat = Conversations(path, provider=provider, catalog_provider=catalog_provider, stream_provider=stream_provider)
@@ -33,6 +34,7 @@ class Application:
         self.tools = WorkTools(path)
         self.path = path
         self.planner = Planner(path)
+        self.autobackup = AutoBackup(path, enabled=automatic_backups)
         self.csrf = secrets.token_urlsafe(32)
         self.evidence_lock = threading.Lock()
         self.context_lock = threading.Lock()
@@ -141,6 +143,10 @@ class Application:
             return delegation_preview(agent, data)
         if path == "/api/ayari/action":
             action = data.get("action")
+            if action == "backup_status":
+                if agent != "attendant" or set(data) != {"action"}:
+                    raise ValueError("Резервная копия доступна в кабинете Аяри.")
+                return self.autobackup.status()
             if action == "backup":
                 if agent != "attendant" or set(data) != {"action"}:
                     raise ValueError("Резервная копия доступна в кабинете Аяри.")
@@ -289,10 +295,19 @@ def handler_for(app):
 
     return Handler
 
-def create_server(path, port=0, provider=None, catalog_provider=None, stream_provider=None):
-    app = Application(path, provider, catalog_provider, stream_provider)
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler_for(app))
+def create_server(path, port=0, provider=None, catalog_provider=None, stream_provider=None,
+                  *, automatic_backups=False):
+    app = Application(path, provider, catalog_provider, stream_provider,
+                      automatic_backups=automatic_backups)
+
+    class LocalServer(ThreadingHTTPServer):
+        def server_close(self):
+            app.autobackup.close()
+            super().server_close()
+
+    server = LocalServer(("127.0.0.1", port), handler_for(app))
     server.daemon_threads = True
+    app.autobackup.start()
     return server
 
 def main():
@@ -319,7 +334,7 @@ def main():
         except OSError:
             print("Aureiya already running for this database.")
             return 1
-        with create_server(args.data, args.port) as server:
+        with create_server(args.data, args.port, automatic_backups=True) as server:
             url = f"http://127.0.0.1:{server.server_port}/"
             print("Aureiya:", url, flush=True)
             if not args.no_browser:
